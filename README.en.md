@@ -4,7 +4,7 @@
 
 Portable screenshot and video app for Windows and Linux.
 Goal: Windows and Omarchy/Hyprland, regular PNGs with correct SDR colors
-on HDR desktops. The interface is available in English and German. Version **1.3.0**.
+on HDR desktops. The interface is available in English and German. Version **1.3.2**.
 
 **Some features have not yet been tested on real hardware.** The exact status is listed in [FEATURES.md](FEATURES.md) (German).
 
