@@ -12,6 +12,12 @@ TEXTS = {
     "Arbeitsbereiche": "Workspaces",
     "Sammlungen / Arbeitsbereiche ein-/ausblenden (F10)": "Show/hide collections and workspaces (F10)",
     "+ Bereich aufnehmen": "+ Capture region",
+    "In Zwischenablage": "To clipboard",
+    "Bereich aufnehmen, direkt in die Zwischenablage kopieren und keinen Editor öffnen":
+        "Capture a region, copy directly to clipboard without opening the Editor",
+    "Bereich direkt in Zwischenablage": "Capture region directly to clipboard",
+    "{width} × {height} px direkt in die Zwischenablage kopiert (ohne Editor)":
+        "Copied {width} × {height} px directly to clipboard (without Editor)",
     "Bildschirm": "Screen",
     "Fenster": "Window",
     "● Video": "● Video",

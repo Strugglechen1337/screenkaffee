@@ -128,6 +128,8 @@ class MainWindow(QMainWindow):
         self.capture_button = self.add_button(capture_actions, tr("+ Bereich aufnehmen"), lambda: self.capture("region"), primary=True)
         self.add_button(capture_actions, tr("Bildschirm"), lambda: self.capture("screen"))
         self.add_button(capture_actions, tr("Fenster"), lambda: self.capture("window"))
+        self.clipboard_capture_button = self.add_button(capture_actions, tr("In Zwischenablage"), lambda: self.capture("region-clipboard"))
+        self.clipboard_capture_button.setToolTip(tr("Bereich aufnehmen, direkt in die Zwischenablage kopieren und keinen Editor öffnen"))
         video_actions = self.command_group(top)
         self.video_button = self.add_button(video_actions, tr("● Video"), self.toggle_video)
         self.video_button.setToolTip(tr("Videoaufnahme starten / stoppen (SDR)"))
@@ -240,6 +242,7 @@ class MainWindow(QMainWindow):
         self.measure_action = QAction(tr("Bildschirm ausmessen (Lineal)"), self)
         self.measure_action.triggered.connect(lambda _=False: self.capture("measure"))
         capture_menu = menu.addMenu(tr("Aufnehmen"))
+        capture_menu.addAction(tr("Bereich direkt in Zwischenablage"), lambda: self.capture("region-clipboard"))
         capture_menu.addAction(tr("Vorherigen Bereich erneut aufnehmen"), lambda: self.capture("previous"))
         capture_menu.addAction(tr("Alle Bildschirme aufnehmen"), lambda: self.capture("all"))
         capture_menu.addAction(tr("Webseite komplett aufnehmen …"), self.webpage)
@@ -383,6 +386,7 @@ class MainWindow(QMainWindow):
         self.tray.setToolTip("screenkaffee")
         traymenu = QMenu(self)
         traymenu.addAction(tr("Bereich aufnehmen"), lambda: self.capture("region"))
+        traymenu.addAction(tr("Bereich direkt in Zwischenablage"), lambda: self.capture("region-clipboard"))
         traymenu.addAction(tr("Workspace öffnen"), self.restore)
         traymenu.addAction(tr("Video pausieren / fortsetzen"), self.pause_video)
         traymenu.addAction(tr("Video: hineinzoomen"), lambda: self.change_video_zoom(1))
@@ -966,7 +970,7 @@ class MainWindow(QMainWindow):
                       lambda result: self.windows_result(result, kind), tr("GPU-Aufnahme …"))
         elif os.environ.get("HYPRLAND_INSTANCE_SIGNATURE") and tool("grim"):
             name = self.screen_combo.currentData()
-            grim_kind = "screen" if kind == "measure" else kind
+            grim_kind = "screen" if kind == "measure" else ("region" if kind == "region-clipboard" else kind)
             self.task(lambda: omarchy_capture(grim_kind, self.settings["capture_cursor"], return_region=True, monitor_name=name),
                 lambda result: self.omarchy_result(result, kind),
                 tr("Omarchy-Aufnahme …"))
@@ -978,14 +982,14 @@ class MainWindow(QMainWindow):
                     if kind == "measure":
                         self.show_overlay(image, QApplication.primaryScreen().geometry(), {"backend": "XDG Screenshot Portal"}, kind)
                         return
-                    self.finish_capture(image, {"backend": "XDG Screenshot Portal", "hdr_validated": False})
+                    self.finish_capture(image, {"backend": "XDG Screenshot Portal", "hdr_validated": False, "direct_clipboard": kind == "region-clipboard"})
                 except Exception as exc:
                     self.fail(str(exc))
             else:
                 screen = QApplication.primaryScreen()
                 from .editor import qimage_to_pil
                 image = qimage_to_pil(screen.grabWindow(0).toImage())
-                if kind in ("region", "timelapse", "measure"):
+                if kind in ("region", "region-clipboard", "timelapse", "measure"):
                     self.show_overlay(image, screen.geometry(), {"backend": "Qt X11", "hdr_validated": False}, kind)
                 else:
                     self.finish_capture(image, {"backend": "Qt X11", "hdr_validated": False})
@@ -1037,13 +1041,14 @@ class MainWindow(QMainWindow):
             cursor_pos = (max(0, min(image.width - 1, round(rel.x() * sx))),
                           max(0, min(image.height - 1, round(rel.y() * sy))))
         self._capture_cursor_pos = None
-        overlay = SelectionOverlay(image, geometry, show_cursor=bool(self.settings.get("capture_cursor")), cursor_pos=cursor_pos)
+        overlay = SelectionOverlay(image, geometry, show_cursor=bool(self.settings.get("capture_cursor")), cursor_pos=cursor_pos,
+                                   clipboard_direct=(kind == "region-clipboard"))
         overlay.cursorToggled.connect(self.cursor_capture_toggled)
         overlay.pick_color = kind == "color"
         if kind == "measure":
             overlay.set_measure_mode(True)
         self.overlays.append(overlay)
-        if kind in ("window", "region") and sys.platform == "win32":
+        if kind in ("window", "region", "region-clipboard") and sys.platform == "win32":
             from .windows_capture import window_rectangles
             # Match native desktop bounds to the selected Qt logical monitor.
             from PySide6.QtCore import QRect
@@ -1058,7 +1063,7 @@ class MainWindow(QMainWindow):
                     rectangles.append((title, local))
                     overlay.window_handles.append(handle)
             overlay.windows = rectangles
-        elif kind in ("window", "region") and sys.platform != "win32":
+        elif kind in ("window", "region", "region-clipboard") and sys.platform != "win32":
             from .integrations import hyprland_window_rectangles
             from PySide6.QtCore import QRect
             sx, sy = image.width / max(1, geometry.width()), image.height / max(1, geometry.height())
@@ -1072,7 +1077,7 @@ class MainWindow(QMainWindow):
             overlay.windows = rectangles
         overlay.regionSelected.connect(lambda box: self.remember_region(box, metadata))
         overlay.colorSelected.connect(lambda value: self.color_picked(overlay, value))
-        overlay.windowSelected.connect(lambda handle: self.capture_selected_window(overlay, handle))
+        overlay.windowSelected.connect(lambda handle: self.capture_selected_window(overlay, handle, direct_clipboard=overlay.clipboard_direct))
         overlay.selected.connect(lambda image: self.overlay_finished(overlay, image, metadata))
         overlay.cancelled.connect(lambda: self.overlay_finished(overlay, None, metadata))
         overlay.show()
@@ -1113,6 +1118,8 @@ class MainWindow(QMainWindow):
             self.capture_button.setEnabled(True)
             self.begin_timelapse(self.settings.get("last_region"))
             return
+        if image is not None and getattr(overlay, "clipboard_direct", False):
+            metadata = dict(metadata, direct_clipboard=True)
         self.finish_capture(image, metadata)
 
     def adjust_video_region(self, region):
@@ -1135,13 +1142,14 @@ class MainWindow(QMainWindow):
         adjuster.raise_()
         adjuster.activateWindow()
 
-    def capture_selected_window(self, overlay, handle):
+    def capture_selected_window(self, overlay, handle, direct_clipboard=False):
         if overlay in self.overlays:
             self.overlays.remove(overlay)
         from .windows_capture import capture_window
         def finished(result):
             self.remember_region((0, 0, result.image.width, result.image.height), result.metadata)
-            self.finish_capture(result.image, result.metadata)
+            meta = dict(result.metadata, direct_clipboard=True) if direct_clipboard else result.metadata
+            self.finish_capture(result.image, meta)
         QTimer.singleShot(150, lambda: self.task(
             lambda: capture_window(handle, self.settings["tone_mapping"], self.settings["capture_cursor"]),
             finished, tr("Fenster wird direkt aufgenommen …")))
@@ -1224,7 +1232,7 @@ class MainWindow(QMainWindow):
             screen = self.screen_for_region()
             self.show_overlay(image, screen.geometry(), {"backend": "Hyprland / grim"}, kind)
         else:
-            self.finish_capture(image, {"backend": "Hyprland / grim", "hdr_validated": False})
+            self.finish_capture(image, {"backend": "Hyprland / grim", "hdr_validated": False, "direct_clipboard": kind == "region-clipboard"})
 
     def start_scroll_capture(self):
         bounds = self.settings.get("last_region")
@@ -1325,6 +1333,7 @@ class MainWindow(QMainWindow):
             return
         try:
             metadata = dict(metadata or {})
+            direct_clipboard = bool(metadata.pop("direct_clipboard", False))
             if self.settings.get("capture_context", True):
                 from .capture_options import collect_capture_context
                 context_info = collect_capture_context()
@@ -1344,14 +1353,18 @@ class MainWindow(QMainWindow):
             self.apply_retention(exclude={ident})
             self.refresh()
             self.select_id(ident)
-            if self.settings["auto_copy"]:
+            if direct_clipboard or self.settings["auto_copy"]:
                 QApplication.clipboard().setImage(pil_to_qimage(image))
             self.restore_after_capture()
             self.print_if_requested(image)
-            if self.settings["auto_edit"]:
+            if self.settings["auto_edit"] and not direct_clipboard:
                 self.open_editor(ident)
-            self.statusBar().showMessage(tr("{width} × {height} px gespeichert · {source}", width=image.width, height=image.height,
-                                            source=metadata.get("backend", "Import")))
+            if direct_clipboard:
+                self.statusBar().showMessage(tr("{width} × {height} px direkt in die Zwischenablage kopiert (ohne Editor)",
+                                                width=image.width, height=image.height))
+            else:
+                self.statusBar().showMessage(tr("{width} × {height} px gespeichert · {source}", width=image.width, height=image.height,
+                                                source=metadata.get("backend", "Import")))
         except Exception as exc:
             self.fail(str(exc))
 

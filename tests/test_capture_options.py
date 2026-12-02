@@ -131,3 +131,50 @@ def test_main_window_can_stay_hidden_after_a_capture(qt_app, tmp_path):
     window.finish_capture(None, {})                # Abbruch zeigt das Fenster weiterhin
     assert window.isVisible()
     window.close()
+
+
+def test_direct_clipboard_capture_copies_without_opening_editor(qt_app, tmp_path, monkeypatch):
+    from PySide6.QtCore import QPoint, QRect, Qt
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QApplication
+    from screenkaffee.hotkeys import ACTIONS
+    assert any(action == "region-clipboard" for action, _ in ACTIONS)
+    window = make_window(tmp_path)
+    window.settings.update(auto_copy=False, auto_edit=True)
+    opened = []
+    monkeypatch.setattr(window, "open_editor", lambda ident: opened.append(ident))
+    # 1. Button, menu and tray action exist
+    assert window.clipboard_capture_button.text() == "In Zwischenablage"
+    capture_sub = next(a.menu() for a in window.more_menu.actions() if a.menu() and a.text() == "Aufnehmen")
+    assert any(a.text() == "Bereich direkt in Zwischenablage" for a in capture_sub.actions())
+    assert any(a.text() == "Bereich direkt in Zwischenablage" for a in window.tray.contextMenu().actions())
+    # 2. Overlay in region-clipboard mode copies to clipboard and skips editor even when auto_edit=True & auto_copy=False
+    QApplication.clipboard().clear()
+    window.show_overlay(Image.new("RGB", (120, 80), "#22aa44"), QRect(0, 0, 120, 80), {"desktop_bounds": [0, 0, 120, 80]}, kind="region-clipboard")
+    ov = window.overlays[-1]
+    assert ov.clipboard_direct is True
+    QTest.mousePress(ov, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, QPoint(10, 10))
+    QTest.mouseMove(ov, QPoint(70, 50))
+    QTest.mouseRelease(ov, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, QPoint(70, 50))
+    assert not opened
+    assert not QApplication.clipboard().image().isNull()
+    assert len(window.workspace.rows()) == 1
+    assert "ohne Editor" in window.statusBar().currentMessage()
+    # 3. Normal region capture with auto_edit=True still opens editor
+    window.show_overlay(Image.new("RGB", (120, 80), "#aa2244"), QRect(0, 0, 120, 80), {"desktop_bounds": [0, 0, 120, 80]}, kind="region")
+    ov2 = window.overlays[-1]
+    assert ov2.clipboard_direct is False
+    QTest.mousePress(ov2, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, QPoint(10, 10))
+    QTest.mouseMove(ov2, QPoint(60, 40))
+    QTest.mouseRelease(ov2, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, QPoint(60, 40))
+    assert len(opened) == 1
+    # 4. Normal region capture with Ctrl held on release skips editor and copies to clipboard
+    QApplication.clipboard().clear()
+    window.show_overlay(Image.new("RGB", (120, 80), "#2244aa"), QRect(0, 0, 120, 80), {"desktop_bounds": [0, 0, 120, 80]}, kind="region")
+    ov3 = window.overlays[-1]
+    QTest.mousePress(ov3, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, QPoint(10, 10))
+    QTest.mouseMove(ov3, QPoint(60, 40))
+    QTest.mouseRelease(ov3, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.ControlModifier, QPoint(60, 40))
+    assert len(opened) == 1
+    assert not QApplication.clipboard().image().isNull()
+    window.close()

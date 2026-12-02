@@ -24,6 +24,11 @@ def test_help_and_cursor_keys(qt_app):
     QTest.keyClick(overlay, Qt.Key.Key_M)
     QTest.keyClick(overlay, Qt.Key.Key_M)
     assert toggled == [True, False]
+    assert not overlay.clipboard_direct
+    QTest.keyClick(overlay, Qt.Key.Key_C)
+    assert overlay.clipboard_direct
+    QTest.keyClick(overlay, Qt.Key.Key_C)
+    assert not overlay.clipboard_direct
     overlay.cancel()
 
 

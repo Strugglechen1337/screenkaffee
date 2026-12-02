@@ -8,6 +8,7 @@ from PySide6.QtWidgets import QWidget
 from .editor import pil_to_qimage
 
 HELP_LINES = (N_("Bereich ziehen oder Fenster anklicken"), N_("Mausrad: vergrößern / verkleinern"), N_("M: Mauszeiger in Aufnahme ein/aus"),
+              N_("C oder Strg beim Loslassen: direkt in Zwischenablage (ohne Editor)"),
               N_("Umschalt beim Loslassen: Feinauswahl (Pfeile, Strg+Pfeile, Enter)"), N_("Doppelklick: ganzer Bildschirm"), N_("L: Lineal (Abstände messen)"), N_("H: Hilfe ein/aus"), N_("Esc oder rechte Maustaste: abbrechen"))
 
 
@@ -58,7 +59,7 @@ class SelectionOverlay(QWidget):
     MAX_ZOOM = 8.0
     ESC_HOTKEY_ID = 0x5059
 
-    def __init__(self, image, geometry, parent=None, show_cursor=False, cursor_pos=None):
+    def __init__(self, image, geometry, parent=None, show_cursor=False, cursor_pos=None, clipboard_direct=False):
         super().__init__(parent)
         self.setWindowFlags(Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowStaysOnTopHint | Qt.WindowType.Tool)
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
@@ -78,6 +79,7 @@ class SelectionOverlay(QWidget):
         self.window_handles = []
         self.hover_rect = None
         self.pick_color = False
+        self.clipboard_direct = bool(clipboard_direct)
         self.measure_mode = False
         self.measure_line = None           # [Start, Ende] in Overlay-Koordinaten
         self.measuring = False
@@ -288,9 +290,12 @@ class SelectionOverlay(QWidget):
         elif self.show_help and self.start is None:
             for index, line in enumerate(HELP_LINES):
                 painter.drawText(28, 42 + index * 22, tr(line))
-            painter.drawText(28, 42 + len(HELP_LINES) * 22, tr('Mauszeiger in Aufnahmen: {state} · Zoom {zoom}×', state=tr('an') if self.show_cursor else tr('aus'), zoom=format(self.zoom, '.2g')))
+            status = tr('Mauszeiger in Aufnahmen: {state} · Zoom {zoom}×', state=tr('an') if self.show_cursor else tr('aus'), zoom=format(self.zoom, '.2g'))
+            if self.clipboard_direct:
+                status += " · " + tr("Direkt in Zwischenablage (ohne Editor)")
+            painter.drawText(28, 42 + len(HELP_LINES) * 22, status)
         elif self.start is None:
-            painter.drawText(28, 42, tr("H: Hilfe"))
+            painter.drawText(28, 42, tr("Direkt in Zwischenablage (ohne Editor) · H: Hilfe") if self.clipboard_direct else tr("H: Hilfe"))
         pos = self.end
         painter.setPen(QPen(QColor("#61e7c5"), 1))
         painter.drawLine(pos.x(), 0, pos.x(), self.height())
@@ -384,6 +389,8 @@ class SelectionOverlay(QWidget):
             return
         if self.done or self.start is None or event.button() != Qt.MouseButton.LeftButton:
             return
+        if event.modifiers() & Qt.KeyboardModifier.ControlModifier:
+            self.clipboard_direct = True
         self.end = event.position().toPoint()
         rect = QRect(self.start, self.end).normalized().intersected(self.rect())
         if rect.width() < 5 and rect.height() < 5 and self.windows:
@@ -422,6 +429,8 @@ class SelectionOverlay(QWidget):
     def mouseDoubleClickEvent(self, event):
         if self.done or self.measure_mode:
             return
+        if event.modifiers() & Qt.KeyboardModifier.ControlModifier:
+            self.clipboard_direct = True
         self.done = True
         self._release_escape_and_focus()
         self.regionSelected.emit((0, 0, self.image.width, self.image.height))
@@ -440,6 +449,9 @@ class SelectionOverlay(QWidget):
                 from PySide6.QtWidgets import QApplication
                 from .ruler import clipboard_text
                 QApplication.clipboard().setText(clipboard_text(values))
+        elif event.key() == Qt.Key.Key_C and not (event.modifiers() & Qt.KeyboardModifier.ControlModifier) and not self.measure_mode and not self.precise_box and not self.pick_color:
+            self.clipboard_direct = not self.clipboard_direct
+            self.update()
         elif event.key() == Qt.Key.Key_H and not self.precise_box:
             self.show_help = not self.show_help
             self.update()
@@ -454,6 +466,8 @@ class SelectionOverlay(QWidget):
             self.update()
         elif self.precise_box:
             if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+                if event.modifiers() & Qt.KeyboardModifier.ControlModifier:
+                    self.clipboard_direct = True
                 self.finish_box(self.precise_box)
                 return
             direction = {Qt.Key.Key_Left: (-1, 0), Qt.Key.Key_Right: (1, 0), Qt.Key.Key_Up: (0, -1), Qt.Key.Key_Down: (0, 1)}
