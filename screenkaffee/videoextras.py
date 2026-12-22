@@ -37,9 +37,10 @@ class ZoomFrame(QWidget):
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
 
-    def show_area(self, rect, scale=1.0):
-        """rect in physical pixels; scale = device pixel ratio of the screen."""
-        x, y, width, height = (round(v / scale) for v in rect)
+    def show_area(self, rect, scale=1.0, origin=(0, 0)):
+        """rect in physical pixels; scale and origin = device pixel ratio and top left corner of the screen."""
+        x, y = (round(start + (value - start) / scale) for value, start in zip(rect, origin))
+        width, height = (round(v / scale) for v in rect[2:])
         self.setGeometry(x, y, max(4, width), max(4, height))
         self.show()
         self.update()
@@ -63,9 +64,11 @@ class LiveZoomPreview(QWidget):
         self.area = [0, 0, size[0], size[1]]
         self.factor = 1.0
         self.scale = 1.0
+        self.source_screen = None
         self.frame_pixmap = None
 
-    def show_area(self, rect, factor=2.0, scale=1.0):
+    def show_area(self, rect, factor=2.0, scale=1.0, screen=None):
+        self.source_screen = screen
         self.area = list(rect)
         self.factor = float(factor)
         self.scale = float(scale or 1.0)
@@ -75,12 +78,14 @@ class LiveZoomPreview(QWidget):
 
     def refresh_frame(self):
         from PySide6.QtGui import QGuiApplication, QPixmap
-        x, y, width, height = (round(v / self.scale) for v in self.area)
-        width, height = max(2, width), max(2, height)
+        screen = self.source_screen or QGuiApplication.primaryScreen()
+        origin = screen.geometry() if self.source_screen is not None else None      # grabWindow zählt ab der Ecke des Bildschirms
+        left, top, width, height = self.area
+        x, y = round((left - (origin.x() if origin else 0)) / self.scale), round((top - (origin.y() if origin else 0)) / self.scale)
+        width, height = max(2, round(width / self.scale)), max(2, round(height / self.scale))
         if self.grabber is not None:
             pix = self.grabber(x, y, width, height)
         else:
-            screen = QGuiApplication.primaryScreen()
             pix = screen.grabWindow(0, x, y, width, height) if screen is not None else QPixmap()
         if pix is not None and not pix.isNull():
             self.frame_pixmap = pix.scaled(self.size(), Qt.AspectRatioMode.IgnoreAspectRatio, Qt.TransformationMode.SmoothTransformation)

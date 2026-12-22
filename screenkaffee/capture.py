@@ -137,7 +137,13 @@ def scroll_capture(bounds, tone_mapping="neutral", max_frames=40, pause=.45,
         if float(np.abs(difference).mean()) < .6:
             reason = tr("Ende des Scrollbereichs erreicht")
             break
-        rows = overlap_rows(previous, frame)
+        try:
+            rows = overlap_rows(previous, frame)
+        except ValueError:
+            if count < 2:
+                raise
+            reason = tr("Bild {number} passte nicht mehr an – bis dahin gespeichert", number=count + 1)
+            break
         extra = frame.height - rows
         if (result.height + extra) * result.width > 150_000_000:
             reason = tr("Bildgrößenlimit erreicht")

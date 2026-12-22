@@ -694,4 +694,12 @@ TEXTS = {
     "{done} von {total} Dateien": "{done} of {total} files",
     "Im Hintergrund": "Run in background",
     "Wird abgebrochen …": "Canceling…",
+    "Noch einmal versuchen: „Pausierte Aufnahme speichern“.": "To try again, click “Save paused recording”.",
+    "Die Einzelteile der Aufnahme liegen in:\n{folder}": "The parts of the recording are in:\n{folder}",
+    "Das Video wurde gespeichert, aber nicht vollständig:\n{error}": "The video was saved, but it is incomplete:\n{error}",
+    "Das Bild liegt noch in der Zwischenablage.": "The image is still on the clipboard.",
+    "Datei exportieren": "Export file",
+    "Datei in die Zwischenablage kopiert": "File copied to the clipboard",
+    "Bilder, Videos und Projekte ({patterns})": "Images, videos, and projects ({patterns})",
+    "{count} Aufnahmen waren gesperrt und bleiben vorerst erhalten.": "{count} captures were locked and are kept for now.",
 }

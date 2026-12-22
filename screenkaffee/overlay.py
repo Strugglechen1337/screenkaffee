@@ -9,7 +9,7 @@ from .editor import pil_to_qimage
 
 HELP_LINES = (N_("Bereich ziehen oder Fenster anklicken"), N_("Mausrad: vergrößern / verkleinern"), N_("M: Mauszeiger in Aufnahme ein/aus"),
               N_("C oder Strg beim Loslassen: direkt in Zwischenablage (ohne Editor)"),
-              N_("Umschalt beim Loslassen: Feinauswahl (Pfeile, Strg+Pfeile, Enter)"), N_("Doppelklick: ganzer Bildschirm"), N_("L: Lineal (Abstände messen)"), N_("H: Hilfe ein/aus"), N_("Esc oder rechte Maustaste: abbrechen"))
+              N_("Umschalt beim Loslassen: Feinauswahl (Pfeile, Strg+Pfeile, Enter)"), N_("Enter oder Doppelklick auf den Desktop: ganzer Bildschirm"), N_("L: Lineal (Abstände messen)"), N_("H: Hilfe ein/aus"), N_("Esc oder rechte Maustaste: abbrechen"))
 
 
 def _is_real_win32_display():
@@ -63,6 +63,8 @@ class SelectionOverlay(QWidget):
         super().__init__(parent)
         self.setWindowFlags(Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowStaysOnTopHint | Qt.WindowType.Tool)
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        # Ein offener Dialog (z. B. Einstellungen) würde sonst alle Maus- und Tasteneingaben des Overlays blockieren.
+        self.setWindowModality(Qt.WindowModality.ApplicationModal)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.setGeometry(geometry)
         self.base_image = image
@@ -134,6 +136,12 @@ class SelectionOverlay(QWidget):
         self.raise_()
         self.activateWindow()
         self.setFocus(Qt.FocusReason.ActiveWindowFocusReason)
+
+    def _finish(self):
+        """Overlay beenden: sofort ausblenden, damit weder Speichern noch Editor hinter ihm (oder blockiert) starten."""
+        self.done = True
+        self._release_escape_and_focus()
+        self.hide()
 
     def _release_escape_and_focus(self):
         self._esc_poll_timer.stop()
@@ -238,6 +246,42 @@ class SelectionOverlay(QWidget):
         return next((index for index, (title, rect) in enumerate(self.windows) if rect.contains(content)), None)
 
     # --- painting ---------------------------------------------------------------------
+    MAGNIFIER = 125          # Kantenlänge der Lupe (25 Pixel × 5); darunter steht noch die Koordinatenzeile
+    MAGNIFIER_FOOTER = 24
+
+    def draw_note(self, painter, lines, corner=QPoint(18, 18), margin=12):
+        """Helle Schrift auf dunklem Kasten – auch vor weißen Fenstern lesbar."""
+        metrics = painter.fontMetrics()
+        height = metrics.height() + 3
+        box = QRect(corner.x(), corner.y(), max(metrics.horizontalAdvance(line) for line in lines) + 2 * margin,
+                    height * len(lines) + margin)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor(18, 20, 23, 205))
+        painter.drawRoundedRect(box, 6, 6)
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.setPen(QColor("white"))
+        for index, line in enumerate(lines):
+            painter.drawText(box.x() + margin, box.y() + margin // 2 + metrics.ascent() + index * height, line)
+
+    def magnifier_sample(self, x, y):
+        """25 × 25 Bildpixel mit (x, y) genau in der Mitte; außerhalb des Bildes schwarz."""
+        sample = QPixmap(25, 25)
+        sample.fill(QColor("black"))
+        painter = QPainter(sample)
+        painter.drawPixmap(12 - x, 12 - y, self.pixmap)
+        painter.end()
+        return sample
+
+    def magnifier_rect(self, pos):
+        """Platz der Lupe neben dem Mauszeiger; am rechten und unteren Rand klappt sie auf die andere Seite."""
+        size, gap = self.MAGNIFIER, 24
+        x, y = pos.x() + gap, pos.y() + gap
+        if x + size > self.width():
+            x = pos.x() - gap - size
+        if y + size + self.MAGNIFIER_FOOTER > self.height():
+            y = pos.y() - gap - size - self.MAGNIFIER_FOOTER
+        return QRect(max(0, x), max(0, y), size, size)
+
     def _draw_full_pixmap(self, painter, source):
         if self.zoom == 1.0:
             dpr = self.devicePixelRatioF() or 1.0
@@ -273,29 +317,25 @@ class SelectionOverlay(QWidget):
             painter.drawRect(rect)
             sx, sy = self.scale()
             painter.setFont(QFont("Segoe UI", 11))
-            painter.drawText(rect.topLeft() + QPoint(4, -8 if rect.top() > 30 else 22),
-                             f"{round(rect.width() * sx / self.zoom)} × {round(rect.height() * sy / self.zoom)} px")
+            corner = rect.topLeft() + QPoint(0, -30 if rect.top() > 30 else 2)
+            self.draw_note(painter, [f"{round(rect.width() * sx / self.zoom)} × {round(rect.height() * sy / self.zoom)} px"], corner, margin=6)
         if self.measure_mode and self.measure_line:
             from . import ruler
             start, end = self.measure_line
             a, b = self.pixel(QPointF(start)), self.pixel(QPointF(end))
             ruler.paint(painter, QPointF(start), QPointF(end), ruler.measurement(a.x(), a.y(), b.x(), b.y()), guides=QRectF(self.rect()))
-        painter.setPen(QColor("white"))
         painter.setFont(QFont("Segoe UI", 12))
         if self.measure_mode:
-            painter.fillRect(QRect(18, 20, 900, 32), QColor(0, 0, 0, 150))
-            painter.drawText(28, 42, tr("Lineal: ziehen zum Messen · Umschalt: gerade / 45° · Strg+C: Maße kopieren · L: zurück zur Auswahl · Esc: schließen"))
+            self.draw_note(painter, [tr("Lineal: ziehen zum Messen · Umschalt: gerade / 45° · Strg+C: Maße kopieren · L: zurück zur Auswahl · Esc: schließen")])
         elif self.precise_box:
-            painter.drawText(28, 42, tr("Pfeile: Größe ±1 px · Strg+Pfeile: verschieben · Enter: aufnehmen · Esc: abbrechen"))
+            self.draw_note(painter, [tr("Pfeile: Größe ±1 px · Strg+Pfeile: verschieben · Enter: aufnehmen · Esc: abbrechen")])
         elif self.show_help and self.start is None:
-            for index, line in enumerate(HELP_LINES):
-                painter.drawText(28, 42 + index * 22, tr(line))
             status = tr('Mauszeiger in Aufnahmen: {state} · Zoom {zoom}×', state=tr('an') if self.show_cursor else tr('aus'), zoom=format(self.zoom, '.2g'))
             if self.clipboard_direct:
                 status += " · " + tr("Direkt in Zwischenablage (ohne Editor)")
-            painter.drawText(28, 42 + len(HELP_LINES) * 22, status)
+            self.draw_note(painter, [tr(line) for line in HELP_LINES] + [status])
         elif self.start is None:
-            painter.drawText(28, 42, tr("Direkt in Zwischenablage (ohne Editor) · H: Hilfe") if self.clipboard_direct else tr("H: Hilfe"))
+            self.draw_note(painter, [tr("Direkt in Zwischenablage (ohne Editor) · H: Hilfe") if self.clipboard_direct else tr("H: Hilfe")])
         pos = self.end
         painter.setPen(QPen(QColor("#61e7c5"), 1))
         painter.drawLine(pos.x(), 0, pos.x(), self.height())
@@ -303,9 +343,9 @@ class SelectionOverlay(QWidget):
         # Magnifier is sampled from original pixels, never from the overlay.
         pixel = self.pixel(QPointF(pos))
         cx, cy = max(0, min(self.image.width - 1, int(pixel.x()))), max(0, min(self.image.height - 1, int(pixel.y())))
-        sample = self.pixmap.copy(max(0, cx - 12), max(0, cy - 12), 25, 25)
-        target = QRect(min(pos.x() + 24, self.width() - 136), min(pos.y() + 24, self.height() - 156), 116, 116)
-        painter.drawPixmap(target, sample)
+        target = self.magnifier_rect(pos)
+        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, False)      # einzelne Pixel erkennbar
+        painter.drawPixmap(target, self.magnifier_sample(cx, cy))
         mcx, mcy = target.center().x(), target.center().y()
         painter.setPen(QPen(QColor(37, 99, 235, 210), 1))
         painter.drawLine(target.left(), mcy, target.right(), mcy)
@@ -324,10 +364,9 @@ class SelectionOverlay(QWidget):
             return
         if self.pick_color and event.button() == Qt.MouseButton.LeftButton:
             pixel = self.pixel(event.position())
-            x = max(0, min(self.image.width - 1, round(pixel.x())))
-            y = max(0, min(self.image.height - 1, round(pixel.y())))
-            self.done = True
-            self._release_escape_and_focus()
+            x = max(0, min(self.image.width - 1, int(pixel.x())))           # derselbe Pixel wie in der Lupe
+            y = max(0, min(self.image.height - 1, int(pixel.y())))
+            self._finish()
             self.colorSelected.emit("#%02X%02X%02X" % self.image.convert("RGB").getpixel((x, y)))
             self.close()
             return
@@ -339,6 +378,7 @@ class SelectionOverlay(QWidget):
             self.measuring = True
             self.update()
         elif event.button() == Qt.MouseButton.LeftButton:
+            self.precise_box = None          # neu ziehen verwirft eine angefangene Feinauswahl
             self.start = event.position().toPoint()
             self.end = self.start
             self.update()
@@ -396,8 +436,7 @@ class SelectionOverlay(QWidget):
         if rect.width() < 5 and rect.height() < 5 and self.windows:
             index = self.window_at(self.end)
             if index is not None and index < len(self.window_handles):
-                self.done = True
-                self._release_escape_and_focus()
+                self._finish()
                 self.windowSelected.emit(self.window_handles[index])
                 self.close()
                 return
@@ -420,8 +459,7 @@ class SelectionOverlay(QWidget):
     def finish_box(self, box):
         if self.done:
             return
-        self.done = True
-        self._release_escape_and_focus()
+        self._finish()
         self.regionSelected.emit(box)
         self.selected.emit(self.image.crop(box))
         self.close()
@@ -429,10 +467,12 @@ class SelectionOverlay(QWidget):
     def mouseDoubleClickEvent(self, event):
         if self.done or self.measure_mode:
             return
+        self.finish_full_screen(event)
+
+    def finish_full_screen(self, event):
         if event.modifiers() & Qt.KeyboardModifier.ControlModifier:
             self.clipboard_direct = True
-        self.done = True
-        self._release_escape_and_focus()
+        self._finish()
         self.regionSelected.emit((0, 0, self.image.width, self.image.height))
         self.selected.emit(self.image)
         self.close()
@@ -464,6 +504,8 @@ class SelectionOverlay(QWidget):
             dx, dy = {Qt.Key.Key_Left: (-1, 0), Qt.Key.Key_Right: (1, 0), Qt.Key.Key_Up: (0, -1), Qt.Key.Key_Down: (0, 1)}[event.key()]
             self.end = QPoint(max(0, min(self.width() - 1, self.end.x() + dx)), max(0, min(self.height() - 1, self.end.y() + dy)))
             self.update()
+        elif event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter) and not self.precise_box and not self.measure_mode and not self.pick_color:
+            self.finish_full_screen(event)
         elif self.precise_box:
             if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
                 if event.modifiers() & Qt.KeyboardModifier.ControlModifier:
@@ -490,10 +532,9 @@ class SelectionOverlay(QWidget):
     def cancel(self):
         if self.done:
             return
-        self.done = True
         self.start = None
         self.precise_box = None
-        self._release_escape_and_focus()
+        self._finish()
         self.cancelled.emit()
         self.close()
 

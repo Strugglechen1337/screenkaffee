@@ -24,6 +24,7 @@ PLUGIN_DIRS = {"generic", "iconengines", "imageformats", "multimedia", "networki
                "wayland-shell-integration"}
 DROP_PLUGINS = {"qtvirtualkeyboardplugin", "qpdf"}
 DROP_DIRS = {"qml", "translations", "metatypes", "include", "typesystems", "glue", "doc", "scripts", "lib", "libexec"}
+KEEP_TRANSLATIONS = {"qtbase_de.qm"}          # Qts eigene Dialogtexte auf Deutsch (Englisch ist eingebaut)
 DROP_FILES = {"opengl32sw.dll", "pyside6qml.abi3.dll", "pyside6qml.abi3.lib", "pyside6.abi3.lib"}
 TOOLS = {"assistant", "balsam", "balsamui", "designer", "linguist", "lrelease", "lupdate", "lconvert", "qmlformat",
          "qmllint", "qmlls", "qsb", "svgtoqml", "qmlcachegen", "qmlimportscanner", "qmltyperegistrar", "rcc", "uic",
@@ -48,6 +49,8 @@ def keep_pyside(relative):
     if not parts:
         return True
     name = parts[-1]
+    if parts[0] == "translations" and name in KEEP_TRANSLATIONS:
+        return True
     if parts[0] in DROP_DIRS or name in DROP_FILES or name.endswith(".pyi") or name.endswith(".lib"):
         return False
     if parts[0] == "plugins":

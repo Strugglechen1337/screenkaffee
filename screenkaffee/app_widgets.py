@@ -8,7 +8,7 @@ import traceback
 import threading
 import numpy as np
 from PIL import Image
-from PySide6.QtCore import Qt, QSize, QTimer, QObject, QThread, Signal, Slot, QUrl, QRect, QPointF
+from PySide6.QtCore import Qt, QEvent, QSize, QTimer, QObject, QThread, Signal, Slot, QUrl, QRect, QPointF
 from PySide6.QtGui import QIcon, QPixmap, QColor, QPainter, QDesktopServices, QKeySequence, QShortcut
 from PySide6.QtWidgets import (QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
     QLabel, QPushButton, QComboBox, QSpinBox, QLineEdit, QListWidget, QListWidgetItem,
@@ -34,6 +34,37 @@ COLLECTION_KIND = Qt.ItemDataRole.UserRole + 2        # Seitenleiste: "collectio
 
 
 LOG = logging.getLogger(__name__)
+
+
+class HeaderBar(QWidget):
+    """Kopfzeile, die bei Platzmangel schrittweise Beschriftungen ausblendet, statt die Knöpfe zusammenzuquetschen.
+
+    steps: Funktionen step(compact), in der Reihenfolge, in der gespart wird."""
+    def __init__(self):
+        super().__init__()
+        self.steps = []
+        self.saved = []            # gewonnene Breite je angewandtem Schritt
+
+    def event(self, event):
+        result = super().event(event)
+        if event.type() in (QEvent.Type.Resize, QEvent.Type.LayoutRequest):
+            self.fit()
+        return result
+
+    def apply_step(self, index, compact):
+        self.steps[index](compact)
+        self.layout().invalidate()             # sonst liefert Qt die gemerkte alte Mindestbreite
+        self.layout().activate()
+        return self.layout().minimumSize().width()
+
+    def fit(self):
+        needed = self.layout().minimumSize().width()
+        while needed > self.width() and len(self.saved) < len(self.steps):
+            before, needed = needed, self.apply_step(len(self.saved), True)
+            self.saved.append(before - needed)
+        while self.saved and needed + self.saved[-1] <= self.width():
+            self.saved.pop()
+            needed = self.apply_step(len(self.saved), False)
 
 
 class CollectionList(QListWidget):
@@ -76,6 +107,8 @@ class CaptureList(QListWidget):
     def keyPressEvent(self, event):
         if event.key() == Qt.Key.Key_Space and not event.modifiers():
             self.window.quick_view_selected()
+        elif event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            self.window.edit_selected()
         elif event.key() == Qt.Key.Key_F2:
             self.window.edit_details()
         elif event.key() == Qt.Key.Key_Escape:

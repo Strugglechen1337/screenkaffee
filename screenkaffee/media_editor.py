@@ -1,6 +1,6 @@
 from pathlib import Path
 from PIL import Image
-from PySide6.QtCore import Qt, QPointF, QRectF, QUrl, QThread, Signal, Slot
+from PySide6.QtCore import Qt, QPointF, QRectF, QStandardPaths, QUrl, QThread, Signal, Slot
 from PySide6.QtGui import QColor, QImage, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtMultimedia import QMediaPlayer, QAudioOutput
 from PySide6.QtMultimediaWidgets import QVideoWidget
@@ -249,13 +249,14 @@ class VideoEditor(QMainWindow):
     videoSaved = Signal(str)
     frameSaved = Signal(object)
 
-    def __init__(self, path, parent=None, animation_fps=15, animation_loops=0):
+    def __init__(self, path, parent=None, animation_fps=15, animation_loops=0, title=None):
         super().__init__(parent)
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         self.animation_loops = animation_loops
         self.path = Path(path)
+        self.title = title
         self.info = probe_media(self.path)
-        self.setWindowTitle(tr("{name} — Video · screenkaffee", name=self.path.name))
+        self.setWindowTitle(tr("{name} — Video · screenkaffee", name=title or self.path.name))
         self.resize(1120, 820)
         self.job = None
         self.captions = []
@@ -433,6 +434,18 @@ class VideoEditor(QMainWindow):
         self.setCentralWidget(root)
         self.player.errorOccurred.connect(lambda error, message: self.status.setText(message))
 
+    def suggested_path(self, suffix):
+        """Vorschlag zum Speichern: Titel der Aufnahme im Videoordner statt der internen ID im Datenordner."""
+        if not self.title:
+            return str(self.path.with_name(self.path.stem + suffix))
+        from .batch import safe_name
+        folder = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.MoviesLocation)
+        return str(Path(folder or Path.home()) / (safe_name(self.title) + suffix))
+
+    def output_width(self):
+        """Gewählte Breite oder None, wenn sie unverändert ist – ein Zuschnitt würde sonst auf volle Breite vergrößert."""
+        return None if self.width.value() == self.info.width else self.width.value()
+
     def set_cut_start(self, seconds=None):
         self.cut_start.setValue(self.player.position() / 1000 if seconds is None else float(seconds))
 
@@ -573,13 +586,13 @@ class VideoEditor(QMainWindow):
         self.submit(lambda: extract_frame(self.path, seconds), "frame")
 
     def export_video(self):
-        path, _ = QFileDialog.getSaveFileName(self, tr("Video exportieren"), str(self.path.with_name(self.path.stem + "-bearbeitet.mp4")),
+        path, _ = QFileDialog.getSaveFileName(self, tr("Video exportieren"), self.suggested_path("-bearbeitet.mp4"),
             "MP4 (*.mp4);;MKV (AV1) (*.mkv);;WebM (*.webm);;MOV (*.mov);;AVI (*.avi);;WMV (*.wmv);;OGV (*.ogv);;"
             + tr("GIF (*.gif);;Animiertes PNG (*.apng);;Animiertes WebP (*.webp);;HTML5-Webseite (*.html)"))
         if not path:
             return
         options = {"start": self.start.value(), "end": self.end.value(), "speed": self.speed.value(),
-            "mute": self.mute.isChecked(), "volume": self.volume.value(), "width": self.width.value(),
+            "mute": self.mute.isChecked(), "volume": self.volume.value(), "width": self.output_width(),
             "crop": self.crop_values() if self.crop_enabled.isChecked() else None,
             "size": self.size_box.currentData(), "resize_mode": self.resize_mode.currentData(),
             "quality": self.quality.currentData(), "fps": self.fps.value(), "loops": self.animation_loops,
@@ -593,7 +606,7 @@ class VideoEditor(QMainWindow):
         paths, _ = QFileDialog.getOpenFileNames(self, tr("Videos in Reihenfolge anhängen"), "", tr("Videos (*.mp4 *.webm *.mov *.mkv *.avi)"))
         if not paths:
             return
-        destination, _ = QFileDialog.getSaveFileName(self, tr("Zusammengeführtes Video"), str(self.path.with_name(self.path.stem + "-kombiniert.mp4")), "MP4 (*.mp4)")
+        destination, _ = QFileDialog.getSaveFileName(self, tr("Zusammengeführtes Video"), self.suggested_path("-kombiniert.mp4"), "MP4 (*.mp4)")
         if destination:
             self.submit(lambda: merge_videos([self.path, *paths], destination))
 
@@ -672,7 +685,7 @@ class VideoEditor(QMainWindow):
         dialog.exec()
 
     def save_subtitles(self):
-        path, selected = QFileDialog.getSaveFileName(self, tr("Untertitel / Transkript speichern"), str(self.path.with_suffix(".srt")), tr("SRT (*.srt);;Transkript (*.txt)"))
+        path, selected = QFileDialog.getSaveFileName(self, tr("Untertitel / Transkript speichern"), self.suggested_path(".srt"), tr("SRT (*.srt);;Transkript (*.txt)"))
         if path:
             try:
                 if Path(path).suffix.lower() == ".txt":
@@ -693,7 +706,7 @@ class VideoEditor(QMainWindow):
             self.player.setActiveSubtitleTrack(0 if visible else -1)
 
     def embed_subtitles(self):
-        path, _ = QFileDialog.getSaveFileName(self, tr("MP4 mit Untertiteln"), str(self.path.with_name(self.path.stem + "-untertitel.mp4")), "MP4 (*.mp4)")
+        path, _ = QFileDialog.getSaveFileName(self, tr("MP4 mit Untertiteln"), self.suggested_path("-untertitel.mp4"), "MP4 (*.mp4)")
         if path:
             from .subtitles import write_srt, embed_subtitles
             sidecar = Path(path).with_suffix(".srt")

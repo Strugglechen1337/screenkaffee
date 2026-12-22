@@ -107,12 +107,17 @@ def release_by_tag(tag, repo=REPOSITORY, opener=None):
 
 
 def _release(url, opener):
-    with _open(_request(url), opener) as response:
-        data = json.loads(response.read().decode("utf-8"))
-    assets = {asset["name"]: {"url": asset["url"], "size": asset.get("size", 0), "digest": asset.get("digest") or ""}
-              for asset in data.get("assets", [])}
-    return Release(data.get("tag_name", ""), parse_version(data.get("tag_name", "")), data.get("body") or "",
-                   data.get("html_url", ""), assets)
+    try:
+        with _open(_request(url), opener) as response:
+            data = json.loads(response.read().decode("utf-8"))
+        assets = {asset["name"]: {"url": asset["url"], "size": asset.get("size", 0), "digest": asset.get("digest") or ""}
+                  for asset in data.get("assets", [])}
+        return Release(data.get("tag_name", ""), parse_version(data.get("tag_name", "")), data.get("body") or "",
+                       data.get("html_url", ""), assets)
+    except OSError as exc:                                  # Verbindung bricht beim Lesen ab
+        raise UpdateError(tr("GitHub ist nicht erreichbar: {reason}", reason=exc)) from exc
+    except (ValueError, KeyError, TypeError, AttributeError) as exc:     # z. B. Anmeldeseite eines Hotel-WLANs
+        raise UpdateError(tr("Die Antwort von GitHub war nicht lesbar. Besteht eine Internetverbindung ohne Anmeldeseite?")) from exc
 
 
 def expected_sha256(release, name, opener=None):

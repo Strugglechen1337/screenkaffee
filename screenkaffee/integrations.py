@@ -288,7 +288,7 @@ class SegmentRecorder:
         if self.audio_session and self.audio_session.error:
             error = self.audio_session.error
             try:
-                self.stop()
+                self.path = self.stop() or self.path          # mit dem bis dahin aufgenommenen Ton
             except Exception:
                 LOG.warning("Aufnahme konnte nach Audiofehler nicht sauber beendet werden", exc_info=True)
             return tr("Audioaufnahme fehlgeschlagen; Aufnahme beendet: {error}", error=error)
@@ -309,6 +309,7 @@ class SegmentRecorder:
         return None
 
     def stop(self):
+        self.warning = None
         if not self.process:
             return None
         process = self.process
@@ -332,9 +333,13 @@ class SegmentRecorder:
                 self.progress_thread.join(timeout=1)
             if self.audio_session:
                 from .audio import mux_recorded_audio
-                if self.audio_session.error:
-                    raise RuntimeError(self.audio_session.error)
-                return mux_recorded_audio(self.path, clips, self.video_anchor or self.video_started, **getattr(self, "audio_options", {}))
+                self.warning = self.audio_session.error
+                try:
+                    return mux_recorded_audio(self.path, clips, self.video_anchor or self.video_started, **getattr(self, "audio_options", {}))
+                except Exception as exc:
+                    LOG.warning("Ton konnte nicht hinzugefügt werden; das Video bleibt ohne Ton erhalten", exc_info=True)
+                    self.warning = self.warning or str(exc)
+                    return self.path
             if self.audio_postmix and (len(self.audio_postmix) > 1 or self.audio_postmix[0] != 1):
                 from .media import ffmpeg_binary, _render
                 graph = [f"[0:a:{i}]volume={v:.6g}[a{i}]" for i, v in enumerate(self.audio_postmix)]
@@ -371,6 +376,8 @@ class VideoRecorder:
         self.zoom_events = []
         self.elapsed_before = 0
         self.segment_started = 0
+        self.warning = None             # gespeichert, aber z. B. ohne Ton: Grund für die Meldung
+        self.save_failures = 0
 
     def set_zoom(self, factor, x=.5, y=.5):
         if not self.active:
@@ -411,6 +418,7 @@ class VideoRecorder:
         self.folder.mkdir(parents=True)
         self.options, self.segments = dict(options), []
         self.zoom_events, self.elapsed_before = [], 0
+        self.warning, self.save_failures = None, 0
         self.segment.start(self.folder, **self.options)
         self.segment_started = getattr(self.segment, "video_started", 0) or time.perf_counter()
         self.active, self.paused = True, False
@@ -419,7 +427,14 @@ class VideoRecorder:
     def pause(self):
         if not self.active or self.paused:
             return
-        path = self.segment.stop()
+        try:
+            path = self.segment.stop()
+        except Exception:
+            self.keep_partial_segment()
+            self.active = self.paused = bool(self.segments)       # nicht so tun, als liefe die Aufnahme weiter
+            self.manifest()
+            raise
+        self.warning = self.warning or getattr(self.segment, "warning", None)
         if path:
             self.segments.append(path)
             from .media import probe_media
@@ -436,22 +451,58 @@ class VideoRecorder:
         self.manifest()
 
     def error_if_stopped(self):
+        """Fehlertext, wenn die Aufnahme von selbst geendet hat. Bleibt sie danach „active“, gibt es etwas zu speichern."""
         error = self.segment.error_if_stopped()
         if error:
-            self.active = False
+            self.keep_partial_segment()
+            self.active = self.paused = bool(self.segments)
+            self.warning = error
             self.manifest()
         return error
+
+    def keep_partial_segment(self):
+        """Das abgebrochene Teilstück behalten, wenn es abspielbar ist."""
+        path = getattr(self.segment, "path", None)
+        if not path or path in self.segments or not Path(path).is_file():
+            return
+        from .media import probe_media
+        try:
+            if probe_media(path).duration > 0:
+                self.segments.append(path)
+        except Exception:
+            LOG.warning("Teilstück %s ist nicht lesbar", path, exc_info=True)
+
+    def abandon(self):
+        """Nach wiederholt gescheitertem Speichern aufgeben; die Teilstücke bleiben auf der Platte."""
+        self.active = self.paused = False
+        self.manifest()
 
     def stop(self):
         if not self.active:
             return None
+        try:
+            return self.finish()
+        except Exception:
+            self.save_failures += 1
+            raise
+
+    def finish(self):
         if not self.paused:
-            path = self.segment.stop()
-            if path:
-                self.segments.append(path)
+            try:
+                path = self.segment.stop()
+                self.warning = self.warning or getattr(self.segment, "warning", None)
+                if path:
+                    self.segments.append(path)
+            except Exception as exc:
+                self.keep_partial_segment()
+                if not self.segments:
+                    self.abandon()
+                    raise
+                self.warning = str(exc)
         self.paused = True
         self.manifest()
         if not self.segments:
+            self.abandon()
             raise RuntimeError(tr("Die Aufnahme enthält keine Videosegmente."))
         from .media import merge_videos, probe_media
         output = self.folder / "unzoomed.mp4" if self.zoom_events else self.path

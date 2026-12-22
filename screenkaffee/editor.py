@@ -598,10 +598,19 @@ class EditorView(QGraphicsView):
 
     def dropEvent(self, event):
         from .color import import_srgb
+        failures = []
         for url in event.mimeData().urls():
             if url.isLocalFile():
-                self.insert_stamp(import_srgb(url.toLocalFile()), self.mapToScene(event.position().toPoint()))
+                path = Path(url.toLocalFile())
+                try:
+                    image = import_srgb(path)
+                except Exception as exc:
+                    failures.append(f"{path.name}: {exc}")
+                    continue
+                self.insert_stamp(image, self.mapToScene(event.position().toPoint()))
         event.acceptProposedAction()
+        if failures:
+            QMessageBox.warning(self, tr("Bild konnte nicht geöffnet werden"), "\n".join(failures))
 
     def mousePressEvent(self, event):
         if self.tool == "polygon" and event.button() == Qt.MouseButton.RightButton:
@@ -794,7 +803,8 @@ class EditorView(QGraphicsView):
         self.cancel_drawing()
         if len(self.polygon_points) >= (2 if keep_open else 3):
             xs, ys = zip(*self.polygon_points)
-            self.add_annotation({"kind": "polygon", "color": self.color, "width": self.width,
+            self.add_annotation({**self.tool_defaults.get("polygon", {}),
+                "kind": "polygon", "color": self.color, "width": self.width,
                 "points": [min(xs), min(ys), max(xs), max(ys)], "path": list(self.polygon_points), "closed": not keep_open})
         self.polygon_points = []
 
@@ -1685,7 +1695,7 @@ class EditorWindow(QMainWindow):
             TemplateLibrary().remove(name)
 
     def replace_image(self):
-        path, _ = QFileDialog.getOpenFileName(self, "Hauptbild ersetzen; Markierungen bleiben erhalten", "", tr('Bilder (*.png *.jpg *.jpeg *.webp *.jxl *.bmp)'))
+        path, _ = QFileDialog.getOpenFileName(self, tr("Hauptbild ersetzen; Markierungen bleiben erhalten"), "", tr('Bilder (*.png *.jpg *.jpeg *.webp *.jxl *.bmp)'))
         if path:
             from .color import import_srgb
             self.view.undo.push(SourceCommand(self.view, import_srgb(path)))
@@ -2106,7 +2116,8 @@ class EditorWindow(QMainWindow):
 
     def closeEvent(self, event):
         held = QApplication.keyboardModifiers()
-        if held & Qt.KeyboardModifier.AltModifier and held & Qt.KeyboardModifier.ShiftModifier:
+        if (held & Qt.KeyboardModifier.AltModifier and held & Qt.KeyboardModifier.ShiftModifier
+                and not getattr(self, "discard_changes", False)):
             # Alt+Shift on the close button: close every editor without saving.
             self.discard_changes = True
             for window in [w for w in QApplication.topLevelWidgets() if isinstance(w, EditorWindow) and w is not self]:

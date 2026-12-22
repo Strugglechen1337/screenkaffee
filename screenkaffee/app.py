@@ -35,6 +35,23 @@ def monitor_label(index, screen, primary=None):
     return tr("Monitor {number} · {width}×{height}", **values)
 
 
+def screen_key(screen):
+    """Eindeutiger Schlüssel: Zwei Monitore desselben Modells heißen gleich, liegen aber an verschiedenen Stellen."""
+    geometry = screen.geometry()
+    return f"{screen.name()}@{geometry.x()},{geometry.y()}"
+
+
+LOG = logging.getLogger(__name__)
+
+# Einstellungen, die erst durch Benutzung entstehen, mit einem Beispielwert für die Typprüfung beim Import.
+OPTIONAL_SETTINGS = {"language": "auto", "update_mode": "off", "update_keep_previous": True, "live_draw_hold": 3.0,
+                     "timelapse_interval": 5, "timelapse_fps": 30, "timelapse_max_minutes": 0, "video_keystrokes": "",
+                     "video_fps": 30, "video_quality": "medium", "beautify": {}}
+# Gehört zu diesem Rechner oder zu dieser Installation und wird nie importiert.
+LOCAL_SETTINGS = {"last_region", "last_region_platform", "workspaces", "language_asked", "setup_done", "tour_done",
+                  "tray_behavior_v2", "pending_update_notes", "update_repo"}
+
+
 class MainWindow(QMainWindow):
     def open_log(self):
         """Open screenkaffee.log (errors and warnings); explain if nothing has been logged yet."""
@@ -52,11 +69,7 @@ class MainWindow(QMainWindow):
                          "minimize_to_tray": True, "microphone": "", "capture_cursor": False,
                          "retention_count": 0, "retention_days": 0, "workspaces": [],
                          "hotkeys": dict(DEFAULT_HOTKEYS), **CAPTURE_DEFAULTS}
-        if self.settings_path.exists():
-            try:
-                self.settings.update(json.loads(self.settings_path.read_text(encoding="utf-8")))
-            except (ValueError, OSError):
-                pass
+        self.load_settings()
         from .policy import load_policy, apply_policy
         if not self.settings.get("tray_behavior_v2"):
             self.settings["minimize_to_tray"] = True
@@ -106,7 +119,7 @@ class MainWindow(QMainWindow):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
         from .icons import header_icon
-        header = QWidget()
+        header = self.header = HeaderBar()
         header.setObjectName("topHeader")
         header_vbox = QVBoxLayout(header)
         header_vbox.setContentsMargins(10, 6, 10, 6)
@@ -139,9 +152,7 @@ class MainWindow(QMainWindow):
         self.video_more_button.setMenu(QMenu(self))
         video_actions.addWidget(self.video_more_button)
         self.screen_combo = QComboBox()
-        for index, screen in enumerate(QApplication.screens()):
-            self.screen_combo.addItem(monitor_label(index, screen, QApplication.primaryScreen()), screen.name())
-            self.screen_combo.setItemData(index, screen.name(), Qt.ItemDataRole.ToolTipRole)
+        self.watch_screens()
         self.screen_combo.setMinimumWidth(145)
         top.addWidget(self.screen_combo)
         self.delay = QSpinBox()
@@ -159,6 +170,7 @@ class MainWindow(QMainWindow):
         import_btn.setIcon(header_icon("import"))
         import_btn.setIconSize(QSize(18, 18))
         import_btn.setText(tr("Importieren …"))
+        import_btn.setToolTip(tr("Importieren …"))
         import_btn.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
         import_btn.clicked.connect(self.import_files)
         top.addWidget(import_btn)
@@ -167,10 +179,17 @@ class MainWindow(QMainWindow):
         settings_btn.setIcon(header_icon("settings"))
         settings_btn.setIconSize(QSize(18, 18))
         settings_btn.setText(tr("Einstellungen"))
+        settings_btn.setToolTip(tr("Einstellungen"))
         settings_btn.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
         settings_btn.clicked.connect(self.preferences)
         top.addWidget(settings_btn)
         header_vbox.addLayout(top)
+
+        def icons_only(*buttons):
+            return lambda compact: [button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonIconOnly if compact
+                                                              else Qt.ToolButtonStyle.ToolButtonTextBesideIcon) for button in buttons]
+        header.steps = [lambda compact: brand.setVisible(not compact), icons_only(import_btn, settings_btn), icons_only(self.workspaces_toggle),
+                        lambda compact: self.delay.setPrefix("" if compact else tr("Verzögerung "))]
         filterbar = QHBoxLayout()
         filterbar.setSpacing(6)
         self.search = QLineEdit()
@@ -474,7 +493,8 @@ class MainWindow(QMainWindow):
             self.workspaces_toggle.blockSignals(False)
 
     def toggle_inspector_panel(self):
-        self.inspector_panel.setVisible(not self.inspector_panel.isVisible())
+        self.inspector_panel.setVisible(self.inspector_panel.isHidden())
+        self.show_preview()
 
     def show_capture_context_menu(self, global_pos):
         menu = QMenu(self)
@@ -533,9 +553,12 @@ class MainWindow(QMainWindow):
         folder.mkdir(parents=True, exist_ok=True)
         row = self.workspace.get(ident)
         project_file = self.workspace.project_path(ident)
-        data = json.loads(project_file.read_text(encoding="utf-8")) if project_file.exists() else {"version": 2, "effects": {}, "annotations": []}
+        data = json.loads(project_file.read_text(encoding="utf-8")) if project_file.exists() else None
         buf = io.BytesIO()
-        self.workspace.image(ident).save(buf, format="PNG")
+        image = self.workspace.image(ident)
+        image.save(buf, format="PNG")
+        if data is None:                # noch nie bearbeitet: leeres Projekt im selben Format wie aus dem Editor
+            data = {"version": 1, "crop": [0, 0, image.width, image.height], "effects": {}, "annotations": []}
         bundle = dict(data, format="screenkaffee-project", title=row["title"], tags=row["tags"],
                       image_png_base64=base64.b64encode(buf.getvalue()).decode("ascii"))
         destination = folder / f"{ident}.screenkaffee.json"
@@ -606,6 +629,62 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage(tr("Video-Zoom: {factor}× · Ausschnitt an Mausposition · wird beim Speichern eingerechnet",
                                         factor=f"{self.video_zoom_factor:g}"))
 
+    def watch_screens(self):
+        """Bildschirmliste aktuell halten, wenn Monitore dazukommen, wegfallen oder umgestellt werden (Dockingstation)."""
+        self.screen_timer = QTimer(self)
+        self.screen_timer.setSingleShot(True)
+        self.screen_timer.setInterval(300)          # Windows meldet eine Umstellung in mehreren Schritten
+        self.screen_timer.timeout.connect(self.screens_changed)
+        self.watched_screens = []
+        app = QApplication.instance()
+        for signal in (app.screenAdded, app.screenRemoved, app.primaryScreenChanged):
+            signal.connect(self.screens_changing)
+        self.screens_changed()
+
+    def screens_changing(self, *_):
+        self.screen_timer.start()
+
+    def screens_changed(self):
+        screens = QApplication.screens()
+        for screen in screens:
+            if screen not in self.watched_screens:
+                screen.geometryChanged.connect(self.screens_changing)
+        self.watched_screens = list(screens)
+        self.fill_screen_combo()
+
+    def fill_screen_combo(self):
+        """Monitore neu eintragen; die bisherige Wahl bleibt, solange der Monitor noch angeschlossen ist."""
+        chosen = self.screen_combo.currentData()
+        screens = QApplication.screens()
+        self.screen_combo.blockSignals(True)
+        self.screen_combo.clear()
+        for index, screen in enumerate(screens):
+            self.screen_combo.addItem(monitor_label(index, screen, QApplication.primaryScreen()), screen_key(screen))
+            self.screen_combo.setItemData(index, screen.name(), Qt.ItemDataRole.ToolTipRole)
+        if chosen:
+            keys, name = [screen_key(s) for s in screens], chosen.rpartition("@")[0]
+            index = keys.index(chosen) if chosen in keys else next((i for i, s in enumerate(screens) if s.name() == name), 0)
+            self.screen_combo.setCurrentIndex(index)
+        self.screen_combo.blockSignals(False)
+
+    def screen_by_key(self, key):
+        return next((s for s in QApplication.screens() if screen_key(s) == key), None)
+
+    def chosen_screen(self):
+        """Der in der Kopfzeile gewählte Bildschirm."""
+        return self.screen_by_key(self.screen_combo.currentData()) or QApplication.primaryScreen()
+
+    def logical_area(self, region=None):
+        """Aufnahmebereich in Qt-Koordinaten (für Fenster, die im Video zu sehen sein sollen); ohne Bereich der ganze Monitor."""
+        screen = self.screen_for_region(region) or QApplication.primaryScreen()
+        geometry = screen.geometry()
+        if not region:
+            return geometry
+        scale = screen.devicePixelRatio() if sys.platform == "win32" else 1
+        x, y, width, height = region
+        return QRect(round(geometry.x() + (x - geometry.x()) / scale), round(geometry.y() + (y - geometry.y()) / scale),
+                     round(width / scale), round(height / scale))
+
     def screen_for_region(self, region=None):
         """Return the QScreen containing the given native/logical region (or the chosen/cursor screen)."""
         screens = QApplication.screens()
@@ -621,9 +700,9 @@ class MainWindow(QMainWindow):
         from PySide6.QtGui import QCursor
         from .capture_options import pick_screen
         cursor = QCursor.pos()
-        wanted = pick_screen([(s.name(), (s.geometry().x(), s.geometry().y(), s.geometry().width(), s.geometry().height())) for s in screens],
+        wanted = pick_screen([(screen_key(s), (s.geometry().x(), s.geometry().y(), s.geometry().width(), s.geometry().height())) for s in screens],
                              (cursor.x(), cursor.y()), self.screen_combo.currentData(), self.settings.get("follow_mouse_screen", False))
-        return next((s for s in screens if s.name() == wanted), QApplication.primaryScreen())
+        return self.screen_by_key(wanted) or QApplication.primaryScreen()
 
     def update_zoom_frame(self, region, focus):
         """Green frame and live magnified preview around the zoomed area while recording; hidden again at 1x."""
@@ -643,8 +722,8 @@ class MainWindow(QMainWindow):
         screen = self.screen_for_region(region)
         scale = screen.devicePixelRatio() if (sys.platform == "win32" and screen) else 1
         rect = zoom_frame_rect(region, self.video_zoom_factor, *focus)
-        frame.show_area(rect, scale)
-        preview.show_area(rect, self.video_zoom_factor, scale)
+        frame.show_area(rect, scale, (screen.geometry().x(), screen.geometry().y()) if screen else (0, 0))
+        preview.show_area(rect, self.video_zoom_factor, scale, screen)
 
     def round_button(self, layout, label, glyph, color, callback):
         from .icons import round_icon
@@ -829,17 +908,46 @@ class MainWindow(QMainWindow):
         return False
 
     def fail(self, message):
+        # Scheitert etwas beim Beenden, bleibt die App offen und schließt sich nicht später unerwartet.
+        self.exit_requested = self.restart_requested = False
         if self.recording_busy:
             self.recording_busy = False
             self.video_button.setEnabled(True)
+            message += self.recording_failed()
         self.capture_pending = False
         self.capture_button.setEnabled(True)
         self.restore()
         self.statusBar().showMessage(tr("Vorgang fehlgeschlagen"))
         QMessageBox.warning(self, "screenkaffee", message)
 
+    def recording_failed(self):
+        """Knopf an den Zustand nach einem Fehler anpassen; liefert den Hinweis, wo die Aufnahme geblieben ist."""
+        if self.recorder.active and self.recorder.save_failures >= 2:
+            self.recorder.abandon()            # sonst ließe sich weder neu aufnehmen noch die App beenden
+        folder = self.recorder.folder
+        if self.recorder.active:
+            self.video_button.setText(tr("■ Pausierte Aufnahme speichern") if self.recorder.paused else tr("■ Aufnahme stoppen"))
+            if not self.recorder.paused:
+                self.record_timer.start(500)
+                return ""
+            note = tr("Noch einmal versuchen: „Pausierte Aufnahme speichern“.")
+        else:
+            self.end_recording_extras()
+            self.close_camera_overlay()
+            self.video_button.setText(tr("● Video"))
+            note = ""
+        if folder:
+            note += "\n" + tr("Die Einzelteile der Aufnahme liegen in:\n{folder}", folder=folder)
+        return "\n\n" + note.strip() if note else ""
+
+    def close_camera_overlay(self):
+        if self.camera_overlay:
+            self.camera_overlay.close()
+            self.camera_overlay = None
+
     def restore(self):
-        self.showNormal()
+        self.setWindowState(self.windowState() & ~Qt.WindowState.WindowMinimized)      # maximiert bleibt maximiert
+        self.show()
         self.raise_()
         self.activateWindow()
 
@@ -960,16 +1068,18 @@ class MainWindow(QMainWindow):
             from .windows_capture import capture_monitors
             self._capture_cursor_pos = QCursor.pos()
             target = None
+            self._capture_screen = None
             if kind != "all":
                 screen = self.screen_for_region()
                 if screen is not None:
+                    self._capture_screen = screen_key(screen)
                     geo = screen.geometry()
                     target = (geo.x(), geo.y())
             hw_cursor = bool(self.settings["capture_cursor"]) if kind in ("all", "screen") else False
             self.task(lambda: capture_monitors(self.settings["tone_mapping"], cursor=hw_cursor, target=target),
                       lambda result: self.windows_result(result, kind), tr("GPU-Aufnahme …"))
         elif os.environ.get("HYPRLAND_INSTANCE_SIGNATURE") and tool("grim"):
-            name = self.screen_combo.currentData()
+            name = self.chosen_screen().name()
             grim_kind = "screen" if kind == "measure" else ("region" if kind == "region-clipboard" else kind)
             self.task(lambda: omarchy_capture(grim_kind, self.settings["capture_cursor"], return_region=True, monitor_name=name),
                 lambda result: self.omarchy_result(result, kind),
@@ -1010,18 +1120,14 @@ class MainWindow(QMainWindow):
             self.remember_region((0, 0, right - left, bottom - top), metadata)
             self.finish_capture(image, metadata)
             return
-        from PySide6.QtGui import QCursor
-        from .capture_options import pick_screen
-        cursor = QCursor.pos()
-        wanted = pick_screen([(s.name(), (s.geometry().x(), s.geometry().y(), s.geometry().width(), s.geometry().height())) for s in QApplication.screens()],
-                             (cursor.x(), cursor.y()), self.screen_combo.currentData(), self.settings.get("follow_mouse_screen", False))
-        screen = next((s for s in QApplication.screens() if s.name() == wanted), QApplication.primaryScreen())
+        # Der beim Start gewählte Bildschirm zählt – die Maus kann inzwischen auf einem anderen stehen.
+        screen = self.screen_by_key(getattr(self, "_capture_screen", None)) or self.screen_for_region()
         geo = screen.geometry()
         # Recent Qt versions expose friendly display names instead of DISPLAYn.
         # On Windows Qt preserves native monitor origins while scaling sizes.
-        monitor = next((m for m in monitors if m.name == wanted), None)
+        monitor = next((m for m in monitors if m.bounds[0] == geo.x() and m.bounds[1] == geo.y()), None)
         if monitor is None:
-            monitor = next((m for m in monitors if m.bounds[0] == geo.x() and m.bounds[1] == geo.y()), monitors[0])
+            monitor = next((m for m in monitors if m.name == screen.name()), monitors[0])
         if kind == "screen":
             self.remember_region((0, 0, monitor.image.width, monitor.image.height), monitor.metadata)
             self.finish_capture(monitor.image, monitor.metadata)
@@ -1193,6 +1299,30 @@ class MainWindow(QMainWindow):
         self.settings["last_region_platform"] = sys.platform
         self.save_settings()
 
+    def load_settings(self):
+        """Gespeicherte Einstellungen übernehmen; eine unlesbare Datei wird beiseitegelegt statt stumm überschrieben."""
+        if not self.settings_path.exists():
+            return
+        try:
+            stored = json.loads(self.settings_path.read_text(encoding="utf-8"))
+            if not isinstance(stored, dict):
+                raise ValueError("settings.json enthält kein Objekt")
+        except OSError:
+            LOG.warning("Einstellungen konnten nicht gelesen werden", exc_info=True)
+            return
+        except ValueError:
+            LOG.warning("Einstellungen sind beschädigt; Standardwerte werden verwendet", exc_info=True)
+            try:
+                self.settings_path.replace(self.settings_path.with_name("settings.defekt.json"))
+            except OSError:
+                LOG.warning("Beschädigte Einstellungen konnten nicht gesichert werden", exc_info=True)
+            return
+        for key, value in stored.items():
+            default = self.settings.get(key)
+            if isinstance(default, (dict, list)) and not isinstance(value, type(default)):
+                continue                        # z. B. "hotkeys": null
+            self.settings[key] = value
+
     def save_settings(self):
         apply_policy_locked = getattr(self, "policy", None)
         if apply_policy_locked:
@@ -1331,6 +1461,7 @@ class MainWindow(QMainWindow):
             self.restore()
             self.statusBar().showMessage(tr("Aufnahme abgebrochen"))
             return
+        copied = False
         try:
             metadata = dict(metadata or {})
             direct_clipboard = bool(metadata.pop("direct_clipboard", False))
@@ -1341,8 +1472,11 @@ class MainWindow(QMainWindow):
                     if value and not metadata.get(key):
                         metadata[key] = value
             image = post_process(image, self.settings)
-            if self.settings.get("clipboard_only"):
+            if direct_clipboard or self.settings["auto_copy"] or self.settings.get("clipboard_only"):
+                # Zuerst kopieren: sofort einfügbar und auch dann nicht verloren, wenn das Speichern scheitert.
                 QApplication.clipboard().setImage(pil_to_qimage(image))
+                copied = True
+            if self.settings.get("clipboard_only"):
                 self.restore_after_capture()
                 self.statusBar().showMessage(tr("{width} × {height} px in die Zwischenablage kopiert (nicht gespeichert)",
                                                 width=image.width, height=image.height))
@@ -1353,8 +1487,6 @@ class MainWindow(QMainWindow):
             self.apply_retention(exclude={ident})
             self.refresh()
             self.select_id(ident)
-            if direct_clipboard or self.settings["auto_copy"]:
-                QApplication.clipboard().setImage(pil_to_qimage(image))
             self.restore_after_capture()
             self.print_if_requested(image)
             if self.settings["auto_edit"] and not direct_clipboard:
@@ -1366,7 +1498,7 @@ class MainWindow(QMainWindow):
                 self.statusBar().showMessage(tr("{width} × {height} px gespeichert · {source}", width=image.width, height=image.height,
                                                 source=metadata.get("backend", "Import")))
         except Exception as exc:
-            self.fail(str(exc))
+            self.fail(str(exc) + ("\n\n" + tr("Das Bild liegt noch in der Zwischenablage.") if copied else ""))
 
     def print_if_requested(self, image):
         if self.settings.get("auto_print") and not self.blocked("print"):
@@ -1405,6 +1537,8 @@ class MainWindow(QMainWindow):
         self.collection_list.addItem(tr("+ Neu …"))
         self.collection_list.item(self.collection_list.count() - 1).setData(COLLECTION_KIND, "new")
         self.collection_list.item(self.collection_list.count() - 1).setIcon(round_icon("more", "#b0b0b0", 30))
+        for index in range(self.collection_list.count()):
+            self.collection_list.item(index).setSizeHint(QSize(108, 70))         # gleich breit: Symbole stehen untereinander
         self.collection_list.blockSignals(False)
         self.sync_collection_list()
 
@@ -1424,10 +1558,12 @@ class MainWindow(QMainWindow):
             button.setVisible(trash_view)
         rows = self.workspace.trash_entries() if trash_view else self.workspace.rows(self.search.text(), self.current_collection(), kind=self.type_filter.currentData(),
             sort=self.sort_order.currentData(), days=self.time_filter.currentData())
+        rendered = set() if trash_view else self.workspace.rendered_thumbnails()
         for row in rows:
             fav = bool(row["favorite"])
             item = QListWidgetItem(("★ " + row["title"]) if fav else row["title"])
             item.setTextAlignment(Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop)
+            item.setSizeHint(QSize(188, 148))        # fest: das später geladene Vorschaubild verschiebt sonst das Raster
             item.setData(Qt.ItemDataRole.UserRole, row["id"])
             item.setToolTip(f"{row['title']}\n{row['width']} × {row['height']} px\n{row['tags']}".strip())
             if trash_view:
@@ -1435,7 +1571,8 @@ class MainWindow(QMainWindow):
                 if not thumb.exists():
                     thumb = self.workspace.root / "trash" / row["filename"]
             else:
-                thumb = self.workspace.thumbnail_path(row["id"])
+                name = row["id"] + ".thumb.png"
+                thumb = self.workspace.images / (name if row["kind"] != "image" or name in rendered else row["filename"])
             self.thumbnail_loader.enqueue(item, thumb, row["kind"], favorite=fav)
             self.list.addItem(item)
             item.setSelected(row["id"] in selected)
@@ -1471,11 +1608,12 @@ class MainWindow(QMainWindow):
         if not ids:
             return
         row = self.workspace.get(ids[0])
-        pix = QPixmap(str(self.workspace.thumbnail_path(ids[0])))
-        dpr = self.devicePixelRatioF() or 1.0
-        scaled = pix.scaled(round(300 * dpr), round(240 * dpr), Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
-        scaled.setDevicePixelRatio(dpr)
-        self.preview.setPixmap(scaled)
+        if not self.inspector_panel.isHidden():        # ausgeblendet: das Original nicht umsonst dekodieren
+            pix = QPixmap(str(self.workspace.thumbnail_path(ids[0])))
+            dpr = self.devicePixelRatioF() or 1.0
+            scaled = pix.scaled(round(300 * dpr), round(240 * dpr), Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
+            scaled.setDevicePixelRatio(dpr)
+            self.preview.setPixmap(scaled)
         meta = json.loads(row["metadata"])
         color = tr("HDR → sRGB · SDR-Weiß {nits} cd/m²", nits=meta.get("sdr_white_nits")) if meta.get("hdr") else "sRGB-PNG"
         self.detail.setText(tr("{title}\n\n{width} × {height} Pixel\n{created}\n{color}\n{source}\n\n{tags}", title=row["title"],
@@ -1483,12 +1621,18 @@ class MainWindow(QMainWindow):
                                source=meta.get("backend", "Import"), tags=row["tags"]))
 
     def open_editor(self, ident):
+        opened = next((e for e in self.editors if getattr(e, "capture_ident", None) == ident and e.isVisible()), None)
+        if opened is not None:                  # zwei Editoren würden sich gegenseitig das Projekt überschreiben
+            opened.setWindowState(opened.windowState() & ~Qt.WindowState.WindowMinimized)
+            opened.raise_()
+            opened.activateWindow()
+            return
         try:
             row = self.workspace.get(ident)
             if row["kind"] == "video":
                 from .media_editor import VideoEditor
                 editor = VideoEditor(self.workspace.path(ident), animation_fps=self.settings.get("animation_fps", 15),
-                                     animation_loops=self.settings.get("animation_loops", 0))
+                                     animation_loops=self.settings.get("animation_loops", 0), title=row["title"])
                 editor.capture_ident = ident
                 editor.prepare_speech = self.prepare_speech
                 editor.videoSaved.connect(self.import_video_path)
@@ -1547,7 +1691,7 @@ class MainWindow(QMainWindow):
             editor.statusBar().showMessage(tr("Kein weiteres Bild in dieser Richtung."))
             return
         if should_delete:
-            editor.view.dirty = False
+            editor.discard_changes = True           # nur dieser Editor; Alt+Umschalt beim Schließen träfe sonst alle
         if editor.close():
             if should_delete and self.workspace.get(ident) is not None:
                 self.workspace.remove(ident)
@@ -1679,6 +1823,7 @@ class MainWindow(QMainWindow):
                     mime = QMimeData()
                     mime.setUrls([QUrl.fromLocalFile(str(self.workspace.path(ident).resolve()))])
                     QApplication.clipboard().setMimeData(mime)
+                    self.statusBar().showMessage(tr("Datei in die Zwischenablage kopiert"))
                     return
                 QApplication.clipboard().setImage(pil_to_qimage(self.rendered(ident)))
                 self.statusBar().showMessage(tr("Bild einschließlich gespeicherter Markierungen kopiert"))
@@ -1688,6 +1833,9 @@ class MainWindow(QMainWindow):
     def export_selected(self):
         ids = self.selected_ids()
         if not ids:
+            return
+        if len(ids) == 1 and self.workspace.get(ids[0])["kind"] != "image":
+            self.export_original(ids[0])
             return
         if len(ids) == 1:
             default_suffix = self.settings.get("export_format", ".png")
@@ -1713,11 +1861,33 @@ class MainWindow(QMainWindow):
         if not folder:
             return
         try:
-            from .batch import export_batch
-            items = [(self.workspace.get(ident)["title"], self.rendered(ident)) for ident in ids]
+            import shutil
+            from .batch import export_batch, safe_name, unique_path
+            rows = [self.workspace.get(ident) for ident in ids]
+            copies = [row for row in rows if row["kind"] != "image"]            # Videos und Dokumente unverändert kopieren
+            for row in copies:
+                source = self.workspace.path(row["id"])
+                shutil.copy2(source, unique_path(folder, safe_name(row["title"]), source.suffix))
+            items = [(row["title"], self.rendered(row["id"])) for row in rows if row["kind"] == "image"]
             suffix = self.settings.get("export_format", ".png")
             written = export_batch(items, folder, suffix if suffix in (".png", ".jpg", ".jxl", ".webp", ".tiff", ".bmp", ".gif") else ".png")
-            self.statusBar().showMessage(tr("{count} Datei(en) exportiert nach {folder}", count=len(written), folder=folder))
+            self.statusBar().showMessage(tr("{count} Datei(en) exportiert nach {folder}", count=len(written) + len(copies), folder=folder))
+        except Exception as exc:
+            self.fail(str(exc))
+
+    def export_original(self, ident):
+        """Video oder Dokument unverändert an einen gewählten Ort kopieren."""
+        import shutil
+        from .batch import safe_name
+        source = self.workspace.path(ident)
+        suggested = safe_name(self.workspace.get(ident)["title"]) + source.suffix
+        path, _ = QFileDialog.getSaveFileName(self, tr("Datei exportieren"), suggested, f"{source.suffix[1:].upper()} (*{source.suffix})")
+        if not path:
+            return
+        try:
+            target = Path(path) if Path(path).suffix else Path(path + source.suffix)
+            shutil.copy2(source, target)
+            self.statusBar().showMessage(tr("Exportiert: {path}", path=target))
         except Exception as exc:
             self.fail(str(exc))
 
@@ -1731,7 +1901,8 @@ class MainWindow(QMainWindow):
                 if p.name.lower().endswith((".screenkaffee.json", ".prism.json")):
                     data = json.loads(p.read_text(encoding="utf-8"))
                     if "image_png_base64" in data:
-                        img = Image.open(io.BytesIO(base64.b64decode(data["image_png_base64"]))).convert("RGB")
+                        img = Image.open(io.BytesIO(base64.b64decode(data["image_png_base64"])))
+                        img = img.convert("RGBA" if "A" in img.getbands() or "transparency" in img.info else "RGB")
                     else:
                         companion = p.with_name(p.name.rsplit(".", 2)[0] + ".png")
                         img = import_srgb(companion)
@@ -1741,6 +1912,8 @@ class MainWindow(QMainWindow):
                         row = self.workspace.get(last)
                         self.workspace.update(last, row["title"], data["tags"], row["collection"])
                     project_payload = {k: v for k, v in data.items() if k in ("version", "crop", "effects", "annotations", "replacement_image")}
+                    if "crop" not in project_payload:         # Bündel älterer Versionen von nie bearbeiteten Aufnahmen
+                        project_payload.update(version=1, crop=[0, 0, img.width, img.height])
                     self.workspace.project_path(last).write_text(json.dumps(project_payload, ensure_ascii=False, indent=2), encoding="utf-8")
                     continue
                 if p.suffix.lower() in (".mp4", ".mkv", ".avi", ".mov", ".webm"):
@@ -1756,7 +1929,8 @@ class MainWindow(QMainWindow):
             self.fail("\n".join(failures))
 
     def import_files(self):
-        paths, _ = QFileDialog.getOpenFileNames(self, tr("Bilder importieren"), "", tr("Bilder & Projekte (*.png *.jpg *.jpeg *.jxl *.webp *.bmp *.tif *.tiff *.screenkaffee.json)"))
+        paths, _ = QFileDialog.getOpenFileNames(self, tr("Bilder importieren"), "", tr("Bilder, Videos und Projekte ({patterns})",
+            patterns="*.png *.jpg *.jpeg *.jxl *.webp *.bmp *.tif *.tiff *.gif *.mp4 *.mkv *.avi *.mov *.webm *.screenkaffee.json *.prism.json"))
         self.import_paths(paths)
 
     def import_videos(self):
@@ -1787,7 +1961,7 @@ class MainWindow(QMainWindow):
         path, _ = QFileDialog.getSaveFileName(self, tr("Zusammengeführtes Video speichern"), tr("Kombiniert.mp4"), "MP4 (*.mp4)")
         if path:
             from .media import merge_videos
-            sources = [self.workspace.path(ident) for ident in reversed(ids)]
+            sources = [self.workspace.path(ident) for ident in self.workspace.chronological(ids)]
             self.task(lambda: merge_videos(sources, path), lambda result: self.import_video_path(str(result)), tr("Videos werden zusammengefügt …"))
 
     def paste_image(self):
@@ -1796,15 +1970,23 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage(tr("Kein Bild in der Zwischenablage"))
             return
         from .editor import qimage_to_pil
-        ident = self.workspace.add(qimage_to_pil(image), metadata={"backend": "Zwischenablage"})
+        try:
+            ident = self.workspace.add(qimage_to_pil(image, keep_alpha=image.hasAlphaChannel()), metadata={"backend": "Zwischenablage"})
+        except Exception as exc:
+            self.fail(str(exc))
+            return
         self.refresh()
         self.select_id(ident)
 
     def dragEnterEvent(self, event):
-        if event.mimeData().hasUrls():
+        # Eigene Miniaturen, die beim Ziehen wieder hier landen, sind keine neuen Dateien.
+        if event.mimeData().hasUrls() and not event.mimeData().hasFormat(MEDIA_MIME):
             event.acceptProposedAction()
 
     def dropEvent(self, event):
+        if event.mimeData().hasFormat(MEDIA_MIME):
+            event.ignore()
+            return
         self.import_paths([url.toLocalFile() for url in event.mimeData().urls() if url.isLocalFile()])
         event.acceptProposedAction()
 
@@ -1813,7 +1995,7 @@ class MainWindow(QMainWindow):
         if len(ids) < 2:
             QMessageBox.information(self, tr("Scrollbilder verbinden"), tr("Mindestens zwei überlappende Bilder auswählen.\nDie Bilder werden in Aufnahmereihenfolge verbunden (ältestes zuerst).\nVorher ggf. feste Kopfzeilen im Editor zuschneiden."))
             return
-        images = [self.rendered(ident) for ident in reversed(ids)]
+        images = [self.rendered(ident) for ident in self.workspace.chronological(ids)]
         from .stitch import stitch_vertical
         self.task(lambda: stitch_vertical(images), lambda image: self.add_edited(image, tr("Scrollaufnahme")), tr("Scrollbilder werden ausgerichtet …"))
 
@@ -1899,7 +2081,7 @@ class MainWindow(QMainWindow):
         self.task(android_capture, lambda image: self.finish_capture(image, {"backend": "Android adb"}), tr("Android-Screenshot …"))
 
     def document_export(self):
-        ids = list(reversed(self.selected_ids()))
+        ids = self.workspace.chronological(self.selected_ids())
         if not ids:
             return
         try:
@@ -2114,7 +2296,7 @@ class MainWindow(QMainWindow):
             return
         try:
             from .printing import print_images
-            print_images(self, [self.rendered(ident) for ident in reversed(ids)], self.settings.get("print_margin_mm", 0))
+            print_images(self, [self.rendered(ident) for ident in self.workspace.chronological(ids)], self.settings.get("print_margin_mm", 0))
         except Exception as exc:
             self.fail(str(exc))
 
@@ -2154,10 +2336,17 @@ class MainWindow(QMainWindow):
             if QMessageBox.question(self, tr("Aufräumen"), tr("{count} Aufnahmen in den wiederherstellbaren Papierkorb verschieben?",
                                                               count=len(candidates))) != QMessageBox.StandardButton.Yes:
                 return
+        kept = 0
         for ident in candidates:
-            self.workspace.remove(ident)
+            try:
+                self.workspace.remove(ident)
+            except (OSError, ValueError):           # z. B. gerade vom Cloud-Abgleich gesperrt: beim nächsten Mal
+                kept += 1
+                LOG.warning("Aufnahme %s konnte nicht aufgeräumt werden", ident, exc_info=True)
         if confirm:
             self.refresh()
+            if kept:
+                self.statusBar().showMessage(tr("{count} Aufnahmen waren gesperrt und bleiben vorerst erhalten.", count=kept))
 
     def restore_trash_selected(self):
         try:
@@ -2228,16 +2417,26 @@ class MainWindow(QMainWindow):
                 if data.get("format") != "screenkaffee-settings" or data.get("version") != 1:
                     raise ValueError(tr("Unbekanntes Einstellungsformat."))
                 proposed = data["settings"]
+                if not isinstance(proposed, dict):
+                    raise ValueError(tr("Unbekanntes Einstellungsformat."))
+                known = {**OPTIONAL_SETTINGS, **self.settings}
+                proposed = {key: value for key, value in proposed.items() if key in known and key not in LOCAL_SETTINGS}
                 for key, value in proposed.items():
-                    if key in self.settings and type(value) is not type(self.settings[key]):
+                    if type(value) is not type(known[key]) and not (type(value) is int and type(known[key]) is float):
                         raise ValueError(tr("Ungültiger Wert: {key}", key=key))
                 if proposed.get("tone_mapping", "neutral") not in ("neutral", "highlights"):
                     raise ValueError(tr("Ungültige HDR-Umrechnung."))
                 if proposed.get("retention_count", 0) < 0 or proposed.get("retention_days", 0) < 0:
                     raise ValueError(tr("Ungültige Aufbewahrungsregeln."))
-                self.settings.update({key: value for key, value in proposed.items() if key in self.settings})
+                problems = validate_capture_options({**self.settings, **proposed})
+                if problems:
+                    raise ValueError("\n".join(problems.values()))
+                self.settings.update(proposed)
                 self.save_settings()
                 self.statusBar().showMessage(tr("Einstellungen importiert"))
+                problems = self.apply_hotkeys()
+                if problems:
+                    QMessageBox.warning(self, tr("Tastenkürzel"), "\n".join(problems.values()))
             except Exception as exc:
                 self.fail(str(exc))
 
@@ -2255,6 +2454,9 @@ class MainWindow(QMainWindow):
         if self.settings.get("confirm_delete", True):
             answer = QMessageBox.question(self, tr("Aufnahmen entfernen"), tr("{count} Aufnahme(n) aus dem Workspace entfernen?\nDateien werden in data/trash verschoben.", count=len(ids)))
             if answer != QMessageBox.StandardButton.Yes:
+                return
+        for editor in list(self.editors):
+            if getattr(editor, "capture_ident", None) in ids and editor.isVisible() and not editor.close():
                 return
         try:
             for ident in ids:
@@ -2406,17 +2608,20 @@ class MainWindow(QMainWindow):
         layout.addWidget(note)
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel)
         outer.addWidget(buttons)
-        buttons.accepted.connect(dialog.accept)
+        def capture_values():
+            return {"title_pattern": title_pattern.text(), "export_format": export_format.currentData(),
+                    "auto_watermark": auto_watermark.text(), **{key: field.value() for key, field in number_fields.items()},
+                    **{key: box.isChecked() for key, box in option_boxes.items()}}
+        def check():
+            problems = validate_capture_options(capture_values())
+            if problems:                    # offen lassen, sonst wären alle Eingaben verloren
+                QMessageBox.warning(dialog, tr("Einstellungen"), "\n".join(problems.values()))
+                return
+            dialog.accept()
+        buttons.accepted.connect(check)
         buttons.rejected.connect(dialog.reject)
         if dialog.exec() == QDialog.DialogCode.Accepted:
-            capture_values = {"title_pattern": title_pattern.text(), "export_format": export_format.currentData(),
-                              "auto_watermark": auto_watermark.text(), **{key: field.value() for key, field in number_fields.items()},
-                              **{key: box.isChecked() for key, box in option_boxes.items()}}
-            problems = validate_capture_options(capture_values)
-            if problems:
-                QMessageBox.warning(self, tr("Einstellungen"), "\n".join(problems.values()))
-                return
-            self.settings.update(capture_values)
+            self.settings.update(capture_values())
             self.settings.update({key: box.isChecked() for key, box in boxes.items()})
             old_language = self.settings.get("language", "auto")
             self.settings.update(tone_mapping=tone.currentData(), microphone=microphone.text(), update_mode=update_mode.currentData(),
@@ -2570,15 +2775,13 @@ class MainWindow(QMainWindow):
         region = None
         if isinstance(target.currentData(), tuple):
             from .videoextras import preset_region
-            name = self.screen_combo.currentData()
-            screen = next((s for s in QApplication.screens() if s.name() == name), QApplication.primaryScreen())
+            screen = self.chosen_screen()
             geometry = screen.geometry()
             scale = screen.devicePixelRatio() if sys.platform == "win32" else 1
             region = preset_region([geometry.x(), geometry.y(), round(geometry.width() * scale), round(geometry.height() * scale)], target.currentData())
             self.pending_video_options["portal"] = False
         elif target.currentData() == "monitor":
-            name = self.screen_combo.currentData()
-            screen = next((s for s in QApplication.screens() if s.name() == name), QApplication.primaryScreen())
+            screen = self.chosen_screen()
             geometry = screen.geometry()
             scale = screen.devicePixelRatio() if sys.platform == "win32" else 1
             region = [geometry.x(), geometry.y(), round(geometry.width() * scale), round(geometry.height() * scale)]
@@ -2602,7 +2805,8 @@ class MainWindow(QMainWindow):
                 device = next((d for d in QMediaDevices.videoInputs() if bytes(d.id()).hex() == camera_id), None)
                 if device is None:
                     raise RuntimeError(tr("Die gewählte Kamera ist nicht mehr verfügbar."))
-                self.camera_overlay = WebcamOverlay(device, circle=circle, mirror=mirror, size=camera_size, position=camera_position)
+                self.camera_overlay = WebcamOverlay(device, circle=circle, mirror=mirror, size=camera_size, position=camera_position,
+                                                    area=self.logical_area(region))
                 self.camera_overlay.start()
             self.recorder.start(self.workspace.root / "videos", **options)
             if click_effect:
@@ -2632,16 +2836,7 @@ class MainWindow(QMainWindow):
         from .videoextras import KeystrokeOverlay
         self.settings["video_keystrokes"] = mode
         self.save_settings()
-        screen = self.screen_for_region(region) or QApplication.primaryScreen()
-        geometry = screen.geometry()
-        if region:
-            scale = screen.devicePixelRatio() if sys.platform == "win32" else 1
-            x, y, width, height = region
-            area = QRect(round(geometry.x() + (x - geometry.x()) / scale), round(geometry.y() + (y - geometry.y()) / scale),
-                         round(width / scale), round(height / scale))
-        else:
-            area = geometry
-        self.keystroke_overlay = KeystrokeOverlay(area, mode)
+        self.keystroke_overlay = KeystrokeOverlay(self.logical_area(region), mode)
         self.keystroke_overlay.start()
         return self.keystroke_overlay
 
@@ -2682,11 +2877,12 @@ class MainWindow(QMainWindow):
         self.recording_busy = False
         self.video_button.setEnabled(True)
         self.video_button.setText(tr("● Video"))
-        if self.camera_overlay:
-            self.camera_overlay.close()
-            self.camera_overlay = None
+        self.close_camera_overlay()
         if path:
             self.import_video_path(str(path))
+        if self.recorder.warning:
+            self.restore()
+            QMessageBox.warning(self, tr("Videoaufnahme"), tr("Das Video wurde gespeichert, aber nicht vollständig:\n{error}", error=self.recorder.warning))
         if self.exit_requested:
             QTimer.singleShot(250, self.finish_exit_when_idle)
 
@@ -2880,7 +3076,7 @@ class MainWindow(QMainWindow):
         elif target == "previous":
             self.begin_timelapse(self.settings.get("last_region"))
         else:
-            screen = next((s for s in QApplication.screens() if s.name() == self.screen_combo.currentData()), QApplication.primaryScreen())
+            screen = self.chosen_screen()
             geometry = screen.geometry()
             scale = screen.devicePixelRatio() if sys.platform == "win32" else 1
             self.begin_timelapse([geometry.x(), geometry.y(), round(geometry.width() * scale), round(geometry.height() * scale)])
@@ -2968,11 +3164,12 @@ class MainWindow(QMainWindow):
         error = self.recorder.error_if_stopped()
         if error:
             self.record_timer.stop()
+            if self.recorder.active:                # das bis dahin Aufgenommene speichern und den Grund nennen
+                self.toggle_video()
+                return
             self.end_recording_extras()
             self.video_button.setText(tr("● Video"))
-            if self.camera_overlay:
-                self.camera_overlay.close()
-                self.camera_overlay = None
+            self.close_camera_overlay()
             self.fail(error)
 
     # --- Updates aus GitHub (updater.py) ---------------------------------------------------------------------------
@@ -3217,7 +3414,9 @@ class MainWindow(QMainWindow):
         def operation():
             try:
                 return updater.prepare(release, variant, progress=progress.report, stage=progress.stage)
-            except (updater.UpdateError, OSError, Cancelled) as exc:
+            except Exception as exc:           # jede Ursache melden, sonst bliebe „Update wird geladen“ für immer stehen
+                if not isinstance(exc, (updater.UpdateError, OSError, Cancelled)):
+                    LOG.warning("Update konnte nicht vorbereitet werden", exc_info=True)
                 return exc
         self.update_busy = True
         self.task(operation, lambda result: self.update_downloaded(result, release, variant, auto),
@@ -3323,7 +3522,7 @@ class MainWindow(QMainWindow):
         else:
             binding = QLineEdit("bind = , Print, exec, " + self.capture_command())
             binding.setReadOnly(True)
-            copy = QPushButton("Kopieren")
+            copy = QPushButton(tr("Kopieren"))
             copy.clicked.connect(lambda: QApplication.clipboard().setText(binding.text()))
             row = QHBoxLayout()
             row.addWidget(binding, 1)

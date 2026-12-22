@@ -161,6 +161,11 @@ class Workspace:
         thumb = self.images / (ident + ".thumb.png")
         return thumb if (row["kind"] != "image" or thumb.exists()) else self.path(ident)
 
+    def rendered_thumbnails(self):
+        """Namen aller vorhandenen Vorschaudateien – ein Ordnerdurchlauf statt einer Abfrage je Aufnahme."""
+        with os.scandir(self.images) as entries:
+            return {entry.name for entry in entries if entry.name.endswith(".thumb.png")}
+
     def update_rendered_thumbnail(self, ident, image):
         if self.get(ident) is None:
             return
@@ -413,16 +418,25 @@ class Workspace:
                 info.unlink(missing_ok=True)
             raise
 
+    # Felder, die vor v1.1.0 gelöschte Aufnahmen noch nicht in ihren Papierkorb-Daten haben.
+    TRASH_DEFAULTS = {"title": "", "tags": "", "kind": "image", "favorite": 0, "width": 0, "height": 0,
+                      "created": "", "metadata": "{}"}
+
+    def chronological(self, ids):
+        """Die übergebenen Aufnahmen in Aufnahmereihenfolge (älteste zuerst), unabhängig von der Listensortierung."""
+        wanted = set(ids)
+        return [row[0] for row in self.db.execute("SELECT id FROM captures ORDER BY created, rowid") if row[0] in wanted]
+
     def trash_entries(self):
         result = []
         for path in (self.root / "trash").glob("*.metadata.json"):
             try:
                 row = json.loads(path.read_text(encoding="utf-8"))
                 if not self.get(row["id"]) or any(p.name != path.name for p in path.parent.glob(row["id"] + ".*")):
-                    result.append(row)
-            except (ValueError, KeyError):
+                    result.append({**self.TRASH_DEFAULTS, "filename": row["id"] + ".png", **row})
+            except (ValueError, KeyError, TypeError, OSError):
                 pass
-        return result
+        return sorted(result, key=lambda row: str(row["created"]), reverse=True)
 
     def restore(self, ident):
         import re

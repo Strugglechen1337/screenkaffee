@@ -45,7 +45,7 @@ def input_devices():
     with pa.PyAudio() as manager:
         host = manager.get_host_api_info_by_type(pa.paWASAPI)
         return [{"name": d["name"], "selector": f"wasapi:{int(d['index'])}", "loopback": bool(d.get("isLoopbackDevice"))}
-                for d in manager.get_device_info_generator_by_host_api(int(host["index"])) if d["maxInputChannels"] > 0]
+                for d in manager.get_device_info_generator_by_host_api(host_api_index=int(host["index"])) if d["maxInputChannels"] > 0]
 
 
 class WasapiSession:
@@ -69,7 +69,7 @@ class WasapiSession:
                 elif selector.startswith("wasapi:"):
                     device = self.manager.get_device_info_by_index(int(selector.split(":", 1)[1]))
                 else:
-                    devices = [d for d in self.manager.get_device_info_generator_by_host_api(int(host["index"]))
+                    devices = [d for d in self.manager.get_device_info_generator_by_host_api(host_api_index=int(host["index"]))
                                if d["maxInputChannels"] > 0 and selector.casefold() in d["name"].casefold()]
                     if len(devices) != 1:
                         raise RuntimeError(tr("Audioquelle nicht eindeutig gefunden: {source}", source=selector))

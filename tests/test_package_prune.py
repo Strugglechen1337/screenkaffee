@@ -13,7 +13,8 @@ import package_prune as prune  # noqa: E402
     ("PySide6/Qt6Core.dll", True), ("PySide6/QtMultimediaWidgets.pyd", True), ("PySide6/opengl32sw.dll", False),
     ("PySide6/Qt6WebEngineCore.dll", False), ("PySide6/Qt6Quick.dll", False), ("PySide6/Qt63DCore.dll", False),
     ("PySide6/QtQuick.pyd", False), ("PySide6/QtCore.pyi", False), ("PySide6/designer.exe", False),
-    ("PySide6/translations/qtbase_de.qm", False), ("PySide6/qml/QtQuick/qmldir", False),
+    ("PySide6/translations/qtbase_de.qm", True), ("PySide6/Qt/translations/qtbase_de.qm", True),
+    ("PySide6/translations/qtbase_fr.qm", False), ("PySide6/qml/QtQuick/qmldir", False),
     ("PySide6/plugins/platforms/qwindows.dll", True), ("PySide6/plugins/imageformats/qsvg.dll", True),
     ("PySide6/plugins/imageformats/qpdf.dll", False), ("PySide6/plugins/sqldrivers/qsqlite.dll", False),
     ("PySide6/plugins/platforminputcontexts/qtvirtualkeyboardplugin.dll", False),
@@ -34,7 +35,7 @@ def test_prune_tree_keeps_plugin_folders(tmp_path, monkeypatch):
     monkeypatch.setattr(prune, "needed", lambda path: [])
     pyside = tmp_path / "PySide6"
     for name in ["Qt6Core.dll", "Qt6Quick.dll", "plugins/platforms/qwindows.dll", "plugins/qmltooling/x.dll",
-                 "translations/qtbase_de.qm", "onnxruntime/capi/a.dll"]:
+                 "translations/qtbase_fr.qm", "onnxruntime/capi/a.dll"]:
         target = (tmp_path / "onnxruntime/capi/a.dll") if name.startswith("onnx") else pyside / name
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(b"x")

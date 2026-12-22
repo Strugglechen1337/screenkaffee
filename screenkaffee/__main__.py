@@ -19,6 +19,20 @@ def set_default_locale(lang=None):
     return locale
 
 
+def install_qt_translation(app, lang=None):
+    """Qts eigene Texte (Speichern/Abbrechen in Dialogen, Kontextmenü der Eingabefelder, Farbwähler) auf Deutsch."""
+    from PySide6.QtCore import QLibraryInfo, QTranslator
+    from .i18n import language
+    if (lang or language()) == "en":
+        return None
+    translator = QTranslator(app)
+    if not translator.load("qtbase_de", QLibraryInfo.path(QLibraryInfo.LibraryPath.TranslationsPath)):
+        logging.getLogger(__name__).warning("Deutsche Qt-Texte nicht gefunden")
+        return None
+    app.installTranslator(translator)
+    return translator
+
+
 def main():
     if "--apply-update" in sys.argv[1:]:          # neues Paket tauscht die alte Version aus (siehe updater.py)
         from .updater import run_helper
@@ -63,6 +77,7 @@ def main():
     from .app import MainWindow, STYLE, app_icon
     set_default_locale()
     app = QApplication(sys.argv[:1])
+    install_qt_translation(app)
     app.setApplicationName("screenkaffee")
     app.setOrganizationName("screenkaffee")
     app.setQuitOnLastWindowClosed(False)

@@ -7,7 +7,7 @@ from PySide6.QtMultimedia import QCamera, QMediaCaptureSession, QVideoSink
 
 
 class WebcamOverlay(QWidget):
-    def __init__(self, device, size=240, circle=True, mirror=False, position="bottom-right"):
+    def __init__(self, device, size=240, circle=True, mirror=False, position="bottom-right", area=None):
         super().__init__()
         self.setWindowFlags(Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowStaysOnTopHint | Qt.WindowType.Tool)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
@@ -24,8 +24,8 @@ class WebcamOverlay(QWidget):
         self.session.setVideoSink(self.sink)
         self.sink.videoFrameChanged.connect(self.frame)
         self.camera.errorOccurred.connect(self.error)
-        geometry = QApplication.primaryScreen().availableGeometry()
-        self.place(position, geometry)
+        available = QApplication.primaryScreen().availableGeometry()
+        self.place(position, available if area is None else area)       # im aufgenommenen Bereich, sonst fehlt sie im Video
 
     def place(self, position, geometry):
         left = geometry.left() + 24 if position.endswith("left") else geometry.right() - self.width() - 24

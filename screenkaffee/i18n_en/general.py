@@ -435,4 +435,6 @@ TEXTS = {
     'Das Android-Video konnte nicht vom Gerät geladen werden: {error}': 'Could not retrieve the Android video from the device: {error}',
     'Datei liegt bereits im Papierkorb: {name}': 'File is already in Trash: {name}',
     'Aufnahme mehrfach fehlgeschlagen: {error}': 'Capture failed repeatedly: {error}',
+    'Bild {number} passte nicht mehr an – bis dahin gespeichert': 'Image {number} no longer lined up – saved up to that point',
+    'Die Antwort von GitHub war nicht lesbar. Besteht eine Internetverbindung ohne Anmeldeseite?': 'The response from GitHub could not be read. Are you online without a sign-in page in between?',
 }

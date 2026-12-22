@@ -300,7 +300,7 @@ TEXTS = {
     "Mausrad: vergrößern / verkleinern": "Mouse wheel: zoom in / out",
     "M: Mauszeiger in Aufnahme ein/aus": "M: toggle cursor in capture",
     "Umschalt beim Loslassen: Feinauswahl (Pfeile, Strg+Pfeile, Enter)": "Hold Shift on release: fine selection (arrows, Ctrl+arrows, Enter)",
-    "Doppelklick: ganzer Bildschirm": "Double-click: entire screen",
+    "Enter oder Doppelklick auf den Desktop: ganzer Bildschirm": "Enter or double-click on the desktop: entire screen",
     "L: Lineal (Abstände messen)": "L: ruler (measure distances)",
     "H: Hilfe ein/aus": "H: toggle help",
     "Esc oder rechte Maustaste: abbrechen": "Esc or right-click: cancel",
@@ -394,5 +394,6 @@ TEXTS = {
     "Mitte rechts": "Center right",
     "Unten links": "Bottom left",
     "Unten zentriert": "Bottom center",
-    "Unten rechts": "Bottom right"
+    "Unten rechts": "Bottom right",
+    "Hauptbild ersetzen; Markierungen bleiben erhalten": "Replace main image; annotations are kept"
 }

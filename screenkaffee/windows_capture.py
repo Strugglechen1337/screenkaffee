@@ -324,6 +324,7 @@ def window_rectangles(include_handles=False):
     user.IsWindowVisible.argtypes = [P]
     user.GetWindowTextLengthW.argtypes = [P]
     user.GetWindowTextW.argtypes = [P, c.c_wchar_p, I]
+    user.GetClassNameW.argtypes = [P, c.c_wchar_p, I]
     user.GetWindowThreadProcessId.argtypes = [P, c.POINTER(U)]
     user.GetWindowRect.argtypes = [P, c.POINTER(RECT)]
     dwm = c.WinDLL("dwmapi")
@@ -341,6 +342,10 @@ def window_rectangles(include_handles=False):
             return 1
         cloaked = U()
         if dwm.DwmGetWindowAttribute(hwnd, 14, c.byref(cloaked), c.sizeof(cloaked)) == 0 and cloaked.value:
+            return 1
+        name = c.create_unicode_buffer(64)
+        user.GetClassNameW(hwnd, name, 64)
+        if name.value in ("Progman", "WorkerW"):          # Desktop-Hintergrund mit den Symbolen
             return 1
         length = user.GetWindowTextLengthW(hwnd)
         if not length:
