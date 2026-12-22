@@ -132,6 +132,8 @@ def main():
         assert QMediaDevices is not None and QLocalServer is not None and QPrinter is not None
         formats = {bytes(name).decode() for name in QImageReader.supportedImageFormats()}
         assert {"png", "jpg", "svg"} <= formats, formats
+        from .updater import installed_variant
+        assert installed_variant() is None or install_qt_translation(app, "de"), "Deutsche Qt-Texte fehlen im Paket"  # i18n: ignore
         from .lanshare import qr_image
         from .compare import difference
         import http.server  # noqa: F401  (für „Aufs Handy senden“)

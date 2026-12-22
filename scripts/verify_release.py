@@ -107,6 +107,10 @@ def main():
                 assert len(meta["files"]) == info["speech"]["files"] and all(not n.startswith(("/", "..")) for n in addon.namelist())
                 assert any("/ctranslate2/" in n for n in meta["files"]) and any(n.startswith(("_internal/av", "runtime/lib/python3.12/site-packages/av")) for n in meta["files"])
         assert not any("whisper-base" in n for n in arm.namelist())
+        # Qts eigene Dialogtexte (Speichern, Abbrechen …) auf Deutsch
+        for names in (win.namelist(), arm.namelist(), lin.getnames()):
+            assert any(n.endswith("/translations/qtbase_de.qm") for n in names)
+        report["german_qt_texts"] = True
         report["source_matches_packages"] = True
         report["windows_arm64_pe_layout"] = True
         report["linux_elf_layout"] = True
