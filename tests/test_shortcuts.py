@@ -1,3 +1,4 @@
+import os
 import sys
 from pathlib import Path
 
@@ -133,7 +134,7 @@ def app_entries(location, version="1.2.0"):
 
 def test_setup_installation_is_found_by_install_location(tmp_path):
     root = tmp_path / "Programs" / "screenkaffee"
-    registry = FakeRegistry(app_entries(str(root) + "\\"))              # Inno schreibt mit abschließendem Backslash
+    registry = FakeRegistry(app_entries(str(root) + os.sep))            # Inno schreibt mit abschließendem Backslash
     assert installed.find_entry(root, registry) == "{ABC}_is1"
     assert installed.is_installed_by_setup(root, registry)
     assert not installed.is_installed_by_setup(tmp_path / "anderer-ordner", registry)
@@ -181,7 +182,7 @@ def test_installed_variant_is_unchanged_in_setup_folder(tmp_path, monkeypatch, v
         (root / name).parent.mkdir(parents=True, exist_ok=True)
         (root / name).write_text("x")
     assert updater.installed_variant(root) == variant
-    assert installed.is_installed_by_setup(root, FakeRegistry(app_entries(str(root) + "\\")))
+    assert installed.is_installed_by_setup(root, FakeRegistry(app_entries(str(root) + os.sep)))
     assert updater.installed_variant(root) == variant
 
 

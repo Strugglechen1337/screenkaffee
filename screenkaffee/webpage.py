@@ -23,7 +23,8 @@ MAX_HEIGHT = 30000
 
 
 def find_browser():
-    names = ["chrome", "msedge", "chromium", "google-chrome", "chromium-browser", "microsoft-edge"]
+    # Fest installierte Browser zuerst: Ubuntu lässt ein lose abgelegtes Chromium nicht mit Sandbox starten.
+    names = ["chrome", "google-chrome", "msedge", "microsoft-edge", "chromium", "chromium-browser"]
     for name in names:
         found = shutil.which(name)
         if found:

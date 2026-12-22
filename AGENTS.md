@@ -255,6 +255,7 @@ Tests dazu: `tests/test_review_2026_12.py` (jeder Fall schlug vor der Behebung f
 - **Einstellungen:** beschädigte `settings.json` wird als `settings.defekt.json` aufgehoben; Import prüft Schlüssel (`OPTIONAL_SETTINGS`, `LOCAL_SETTINGS`), Typen und Werte – neue Einstellungen ohne Vorgabewert in `OPTIONAL_SETTINGS` eintragen. Dialog bleibt bei ungültigen Eingaben offen.
 - **Oberfläche:** Raster und Seitenleiste mit festem `sizeHint` (nachgeladene Bilder verschoben die Spalten); `HeaderBar` blendet bei schmalem Fenster Beschriftungen aus; Qt-eigene Texte deutsch (`install_qt_translation`, `package_prune.py` behält dafür `qtbase_de.qm`).
 - **Tempo:** Suche mit 400 Aufnahmen 789 → 156 ms für 8 Tasten, 4K-Aufnahme fertigstellen 928 → 401 ms (keine Einzelabfragen in `refresh`, keine Vorschau bei ausgeblendeter Seitenleiste).
+- **GitHub-Tests (Linux)** waren seit Anfang November rot: fünf Tests setzten Windows-Pfade, die Windows-Fensterliste oder ein startbares Chromium voraus. Tests immer auch für Linux schreiben und nach dem Push das Ergebnis ansehen (`gh run list`).
 - **Nicht geprüft:** zwei echte Monitore und Dockingstation, abgezogenes Mikrofon während der Aufnahme, Linux-Desktop, gebautes Paket mit `qtbase_de.qm`.
 
 ## Funktions-Poster (README)

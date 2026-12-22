@@ -1,3 +1,5 @@
+import sys
+
 from PIL import Image
 from PySide6.QtCore import QPointF, Qt, QRect
 from PySide6.QtTest import QTest
@@ -138,7 +140,10 @@ def test_region_mode_populates_window_snap_and_hyprland_clients(qt_app, tmp_path
     window.show_overlay(Image.new("RGB", (200, 150), "white"), QRect(0, 0, 200, 150), {"desktop_bounds": [0, 0, 200, 150]}, kind="region")
     assert len(window.overlays) == 1
     ov = window.overlays[0]
-    assert len(ov.windows) == 1 and ov.windows[0][0] == "Testfenster" and ov.window_handles == [12345]
+    if sys.platform == "win32":
+        assert len(ov.windows) == 1 and ov.windows[0][0] == "Testfenster" and ov.window_handles == [12345]
+    else:
+        assert [title for title, _ in ov.windows] == ["Editor"]            # Hyprland-Fensterliste
     ov.cancel()
     window._capture_cursor_pos = QRect(40, 35, 1, 1).topLeft()
     window.show_overlay(Image.new("RGB", (400, 300), "white"), QRect(0, 0, 200, 150), {"desktop_bounds": [0, 0, 400, 300]}, kind="region")
