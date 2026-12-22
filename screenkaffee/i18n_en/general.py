@@ -65,6 +65,8 @@ TEXTS = {
     'Aktuelle Position als Schnitt-Ende': 'Set current position as cut end',
     'Aktuelles Bild übernehmen': 'Capture current frame',
     'Animation: Bilder/s': 'Animation: frames/s',
+    '{count} Aufnahme(n) ließen sich nicht verschieben:\n{error}': '{count} capture(s) could not be moved:\n{error}',
+    'Dieses Video hat keine Tonspur, darin gibt es nichts zu erkennen.': 'This video has no audio track, so there is nothing to recognize.',
     'Bearbeitetes Video exportieren …': 'Export edited video …',
     'Bild zuschneiden': 'Crop image',
     'Bilder pro Sekunde für GIF, animiertes PNG und animiertes WebP': 'Frames per second for GIF, animated PNG, and animated WebP',

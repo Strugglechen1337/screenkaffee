@@ -18,6 +18,7 @@ from pathlib import Path
 
 from PIL import Image
 from .i18n import tr
+from .tempfolders import remove_folder
 
 MAX_HEIGHT = 30000
 
@@ -175,4 +176,4 @@ def capture_webpage(url, width=1280, browser=None, timeout=45, settle=1.0):
             process.wait(timeout=10)
         except subprocess.TimeoutExpired:
             process.kill()
-        shutil.rmtree(profile, ignore_errors=True)
+        remove_folder(profile)

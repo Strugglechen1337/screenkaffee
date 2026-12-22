@@ -7,7 +7,16 @@ import sys
 import uuid
 import shutil
 from .color import save_png, import_srgb
-from .i18n import tr
+from .i18n import language, tr
+
+
+def display_time(value):
+    """Gespeicherter Zeitpunkt (2026-12-22T16:01:12+01:00) zum Anzeigen: 22.12.2026, 16:01."""
+    try:
+        moment = datetime.fromisoformat(value)
+    except (TypeError, ValueError):
+        return str(value or "")
+    return moment.strftime("%d.%m.%Y, %H:%M" if language() == "de" else "%Y-%m-%d %H:%M")
 
 
 def parse_tags(value):
@@ -59,16 +68,39 @@ class ThumbnailCache:
             return target
         return None
 
-    def get(self, source):
+    @staticmethod
+    def reduced(source):
         from PIL import Image
+        with Image.open(source) as image:
+            image.thumbnail((344, 236), Image.Resampling.LANCZOS)
+            return image.convert("RGBA")
+
+    def load(self, source):
+        """Verkleinertes Bild, auch wenn ein anderer Thread dieselbe Vorschaudatei gerade schreibt."""
+        from PIL import Image
+        try:
+            with Image.open(self.get(source)) as image:
+                return image.copy()
+        except OSError:
+            return self.reduced(source)
+
+    def get(self, source):
         target = self.cached(source)
         if target is not None:
             return target
         target = self.target(source)
         self.root.mkdir(parents=True, exist_ok=True)
-        with Image.open(source) as image:
-            image.thumbnail((344, 236), Image.Resampling.LANCZOS)
-            image.convert("RGBA").save(target)
+        # Erst fertig schreiben, dann umbenennen: Liste und Aufräumen lesen die Vorschauen gleichzeitig.
+        unfinished = target.with_suffix(f".{uuid.uuid4().hex}.tmp")
+        try:
+            self.reduced(source).save(unfinished, format="PNG")
+            if not target.exists():
+                unfinished.replace(target)
+        except OSError:
+            if not target.exists():          # sonst hat der andere Thread dieselbe Vorschau gerade angelegt und geöffnet
+                raise
+        finally:
+            unfinished.unlink(missing_ok=True)
         # Aufräumen nur gelegentlich, damit das erste Befüllen nicht quadratisch teuer wird.
         self.created += 1
         if self.limit >= self.PRUNE_EVERY and self.created % self.PRUNE_EVERY:
@@ -156,10 +188,13 @@ class Workspace:
             raise
         return ident
 
+    def thumbnail_file(self, row):
+        """Bilddatei für die Vorschau, ohne Datenbankzugriff (auch für Hintergrund-Threads)."""
+        thumb = self.images / (row["id"] + ".thumb.png")
+        return thumb if (row["kind"] != "image" or thumb.exists()) else self.images / row["filename"]
+
     def thumbnail_path(self, ident):
-        row = self.get(ident)
-        thumb = self.images / (ident + ".thumb.png")
-        return thumb if (row["kind"] != "image" or thumb.exists()) else self.path(ident)
+        return self.thumbnail_file(self.get(ident))
 
     def rendered_thumbnails(self):
         """Namen aller vorhandenen Vorschaudateien – ein Ordnerdurchlauf statt einer Abfrage je Aufnahme."""

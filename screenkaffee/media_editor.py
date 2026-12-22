@@ -1,14 +1,16 @@
 from pathlib import Path
 from PIL import Image
-from PySide6.QtCore import Qt, QPointF, QRectF, QStandardPaths, QUrl, QThread, Signal, Slot
+from PySide6.QtCore import Qt, QPointF, QRectF, QStandardPaths, QUrl, Signal, Slot
 from PySide6.QtGui import QColor, QImage, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtMultimedia import QMediaPlayer, QAudioOutput
 from PySide6.QtMultimediaWidgets import QVideoWidget
 from PySide6.QtWidgets import (QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QPushButton,
     QLabel, QDoubleSpinBox, QSpinBox, QCheckBox, QFileDialog, QSlider, QFormLayout, QMessageBox,
     QDialog, QDialogButtonBox, QTableWidget, QTableWidgetItem, QInputDialog, QComboBox, QListWidget)
+from .background import Job, prepare_for_threads
 from .media import probe_media, edit_video, merge_videos, extract_frame, export_html_page, VIDEO_SIZES
 from .i18n import N_, tr
+from .modal import run_modal
 
 CROP_RATIOS = [(N_("Frei"), None), ("16:9", (16, 9)), ("4:3", (4, 3)), ("1:1", (1, 1)), ("9:16", (9, 16))]
 CORNER_HANDLES = ("nw", "ne", "sw", "se")
@@ -230,21 +232,6 @@ class VideoCropWidget(QWidget):
             self._drag = None
 
 
-class MediaJob(QThread):
-    result = Signal(object)
-    failure = Signal(str)
-
-    def __init__(self, operation, parent):
-        super().__init__(parent)
-        self.operation = operation
-
-    def run(self):
-        try:
-            self.result.emit(self.operation())
-        except Exception as exc:
-            self.failure.emit(str(exc))
-
-
 class VideoEditor(QMainWindow):
     videoSaved = Signal(str)
     frameSaved = Signal(object)
@@ -270,7 +257,7 @@ class VideoEditor(QMainWindow):
         self.video = QVideoWidget()
         layout.addWidget(self.video, 1)
         self.player = QMediaPlayer(self)
-        self.audio = QAudioOutput(self)
+        self.audio = prepare_for_threads(QAudioOutput(self))
         self.player.setAudioOutput(self.audio)
         self.player.setVideoOutput(self.video)
         self.player.setSource(QUrl.fromLocalFile(str(self.path.resolve())))
@@ -548,7 +535,7 @@ class VideoEditor(QMainWindow):
             return
         self.player.pause()
         self.job_kind = kind
-        self.job = MediaJob(operation, self)
+        self.job = Job(operation, self)
         self.job.result.connect(self.operation_done, Qt.ConnectionType.QueuedConnection)
         self.job.failure.connect(self.operation_failed, Qt.ConnectionType.QueuedConnection)
         self.job.finished.connect(self.job_finished)
@@ -614,6 +601,9 @@ class VideoEditor(QMainWindow):
             self.submit(lambda: merge_videos([self.path, *paths], destination))
 
     def generate_subtitles(self):
+        if not self.info.has_audio:
+            QMessageBox.information(self, tr("Untertitel"), tr("Dieses Video hat keine Tonspur, darin gibt es nichts zu erkennen."))
+            return
         prepare = getattr(self, "prepare_speech", None)          # vom Arbeitsbereich gesetzt: lädt die Erweiterung bei Bedarf
         if prepare is not None and not prepare(self, self.generate_subtitles):
             return
@@ -685,7 +675,7 @@ class VideoEditor(QMainWindow):
         buttons.accepted.connect(accept)
         buttons.rejected.connect(dialog.reject)
         layout.addWidget(buttons)
-        dialog.exec()
+        run_modal(dialog)
 
     def save_subtitles(self):
         path, selected = QFileDialog.getSaveFileName(self, tr("Untertitel / Transkript speichern"), self.suggested_path(".srt"), tr("SRT (*.srt);;Transkript (*.txt)"))

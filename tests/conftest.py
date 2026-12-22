@@ -10,6 +10,7 @@ def qt_app():
     app = QApplication.instance() or QApplication([])
     app.setQuitOnLastWindowClosed(False)
     yield app
+    app.clipboard().clear()          # offscreen gibt den Inhalt sonst erst nach Python frei und stürzt beim Prozessende ab
 
 
 @pytest.fixture(autouse=True)

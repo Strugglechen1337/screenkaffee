@@ -249,6 +249,7 @@ TEXTS = {
         "{title}\n\n{width} × {height} pixels\n{created}\n{color}\n{source}\n\n{tags}",
     " · Videobild": " · video frame",
     "Datei nicht gefunden: {path}": "File not found: {path}",
+    "Die Datei ist kein lesbares Bild: {path}": "The file is not a readable image: {path}",
     "Kein weiteres Bild in dieser Richtung.": "No more images in this direction.",
     " · bearbeitet": " · edited",
     " · schick": " · beautified",

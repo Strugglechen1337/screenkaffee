@@ -5,7 +5,7 @@ import shutil
 import threading
 import time
 import logging
-from .i18n import tr
+from .i18n import decimal, tr
 
 LOG = logging.getLogger(__name__)
 PATTERN = "frame_%06d.jpg"
@@ -22,8 +22,8 @@ def describe(interval, fps):
     """'1 Stunde Aufnahme → 24 s Video (150× schneller)'."""
     seconds = video_seconds(3600, interval, fps)
     speed = interval * fps
-    length = f"{seconds:.0f} s" if seconds < 120 else f"{seconds / 60:.1f} min".replace(".", ",")
-    return tr("1 Stunde Aufnahme → {length} Video ({speed}× schneller)", length=length, speed=f"{speed:g}")
+    length = f"{seconds:.0f} s" if seconds < 120 else decimal(f"{seconds / 60:.1f} min")
+    return tr("1 Stunde Aufnahme → {length} Video ({speed}× schneller)", length=length, speed=decimal(f"{speed:g}"))
 
 
 class Timelapse:

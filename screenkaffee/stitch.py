@@ -1,35 +1,42 @@
 """Conservative vertical screenshot stitching; reject ambiguous overlaps."""
 import numpy as np
 from PIL import Image
-from .i18n import tr
+from .i18n import decimal, tr
 
 
 def overlap_rows(top, bottom, min_overlap=32, max_error=8.0):
     if top.width != bottom.width:
         raise ValueError(tr("Scrollaufnahmen müssen dieselbe Breite haben."))
-    a = np.asarray(top.convert("RGB"), dtype=np.float32)
-    b = np.asarray(bottom.convert("RGB"), dtype=np.float32)
+    a, b = np.asarray(top.convert("RGB")), np.asarray(bottom.convert("RGB"))
     maximum = min(top.height, bottom.height) - 1
     if maximum < min_overlap:
         raise ValueError(tr("Bilder sind zu klein für eine zuverlässige Überlappung."))
     # Use a thin central band, excluding scrollbar/chrome at left/right edges.
     left, right = top.width // 10, top.width - top.width // 10
     stride = max(1, (right - left) // 160)
-    a, b = a[:, left:right:stride], b[:, left:right:stride]
+    # Whole bytes instead of float32 and no repeated passes: same decisions, about ten times as fast.
+    a = np.ascontiguousarray(a[-maximum:, left:right:stride]).reshape(maximum, -1)
+    b = np.ascontiguousarray(b[:maximum, left:right:stride]).reshape(maximum, -1)
+    # Spread of every column over the last n rows, summed up from the bottom for all n at once.
+    upwards, count = a[::-1].astype(np.float64), np.arange(1, maximum + 1, dtype=np.float64)[:, None]
+    mean = np.cumsum(upwards, axis=0) / count
+    spread = np.sqrt(np.maximum(0, np.cumsum(upwards * upwards, axis=0) / count - mean * mean)).mean(axis=1)
+    larger, smaller = np.empty_like(a), np.empty_like(a)
     candidates = []
     for rows in range(min_overlap, maximum + 1):
-        segment = a[-rows:]
         # Flat regions have no alignment evidence.
-        if float(np.std(segment, axis=0).mean()) < 3:
+        if spread[rows - 1] < 3:
             continue
-        error = float(np.mean(np.abs(segment - b[:rows])))
+        high = np.maximum(a[-rows:], b[:rows], out=larger[:rows])
+        low = np.minimum(a[-rows:], b[:rows], out=smaller[:rows])
+        error = int(np.subtract(high, low, out=high).sum(dtype=np.uint64)) / high.size
         candidates.append((error, rows))
     if not candidates:
         raise ValueError(tr("Keine eindeutige Überlappung; mehr Bildinhalt überlappen lassen."))
     candidates.sort()
     error, rows = candidates[0]
     if error > max_error:
-        raise ValueError(tr("Überlappung nicht zuverlässig (Abweichung {error}). Feste Kopfzeilen ggf. zuschneiden.", error=f"{error:.1f}"))
+        raise ValueError(tr("Überlappung nicht zuverlässig (Abweichung {error}). Feste Kopfzeilen ggf. zuschneiden.", error=decimal(f"{error:.1f}")))
     alternatives = [e for e, n in candidates[1:] if abs(n - rows) > 4]
     if alternatives and min(alternatives) <= error + 1:
         raise ValueError(tr("Mehrdeutige Überlappung (wiederholtes Muster). Bilder manuell zuschneiden."))

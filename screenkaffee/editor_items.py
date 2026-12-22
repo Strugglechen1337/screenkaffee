@@ -7,7 +7,7 @@ import base64
 import io
 from pathlib import Path
 from PIL import Image, ImageFilter
-from PySide6.QtCore import Qt, QPointF, QRectF, Signal, Slot, QThread
+from PySide6.QtCore import Qt, QPointF, QRectF, Signal, Slot
 from PySide6.QtGui import (QColor, QImage, QPainter, QPen, QBrush, QFont,
     QPixmap, QPolygonF, QTransform, QKeySequence, QShortcut, QUndoCommand, QUndoStack, QPainterPath)
 from PySide6.QtWidgets import (QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (QApplication, QMainWindow, QWidget, QVBoxLayout, 
     QInputDialog, QLabel, QSpinBox, QComboBox, QFileDialog, QMessageBox,
     QDialog, QDialogButtonBox, QFormLayout, QCheckBox, QDoubleSpinBox, QLineEdit, QMenu, QToolButton)
 from .color import save_png, save_image, srgb_profile
+from .modal import run_modal
 from .richtext import RichTextDialog, base_font, draw_text
 
 
@@ -92,12 +93,14 @@ class Annotation(QGraphicsItem):
     def __init__(self, data, view):
         super().__init__()
         self.data, self.view = dict(data), view
-        self.resize_before = None               # vor setPos: itemChange fragt es ab
+        self.dragging, self.snap_shift, self.drag_origins = False, QPointF(), []      # vor setPos: itemChange fragt es ab
+        self.paint_failed = False
         self.setFlags(QGraphicsItem.GraphicsItemFlag.ItemIsSelectable |
                       QGraphicsItem.GraphicsItemFlag.ItemIsMovable |
                       QGraphicsItem.GraphicsItemFlag.ItemSendsGeometryChanges)
         self.setPos(*data.get("pos", [0, 0]))
         self.original_pos = self.pos()
+        self.resize_before = None
         self.resize_handle = None
         self.tail_before = None
         self.setTransformOriginPoint(self.body_rect().center())
@@ -149,10 +152,10 @@ class Annotation(QGraphicsItem):
         if change == QGraphicsItem.GraphicsItemChange.ItemPositionChange and self.data.get("magnifier_lines"):
             self.prepareGeometryChange()        # Quellrahmen bleibt stehen, die Item-Grenzen wandern mit
         # Magnet: only while the user drags this item with the mouse, never for undo/redo or code moves.
-        if (change == QGraphicsItem.GraphicsItemChange.ItemPositionChange and getattr(self.view, "magnet", False)
-                and self.resize_before is None
-                and self.scene() is not None and self.scene().mouseGrabberItem() is self):
-            return self.view.snap_position(self, value)
+        if change == QGraphicsItem.GraphicsItemChange.ItemPositionChange and self.dragging and getattr(self.view, "magnet", False):
+            snapped = self.view.snap_position(self, value)
+            self.snap_shift = snapped - value
+            return snapped
         return super().itemChange(change, value)
 
     def body_rect(self):
@@ -169,25 +172,35 @@ class Annotation(QGraphicsItem):
         rect = self.body_rect().adjusted(-8, -8, 8, 8)
         return [rect.topLeft(), rect.topRight(), rect.bottomRight(), rect.bottomLeft()]
 
-    def boundingRect(self):
+    def outline_rect(self):
+        """Umgebung der Form selbst; gebogene Linien reichen über ihre Endpunkte hinaus."""
         x1, y1, x2, y2 = self.data["points"]
-        rect = QRectF(QPointF(x1, y1), QPointF(x2, y2)).normalized()
+        if self.data["kind"] in ("arrow", "line") and self.data.get("curve"):
+            start, end, control = line_geometry(self.data["points"], self.data["curve"])
+            path = QPainterPath(start)
+            path.quadTo(control, end)
+            return path.boundingRect()
+        return QRectF(QPointF(x1, y1), QPointF(x2, y2)).normalized()
+
+    def boundingRect(self):
+        """Muss alles umfassen, was paint() malt, sonst bleiben beim Verschieben Reste auf dem Bildschirm stehen."""
+        width = self.data.get("width", 4)
         if self.data["kind"] == "spotlight":
             return QRectF(-self.view.source.width * 2, -self.view.source.height * 2,
                           self.view.source.width * 5, self.view.source.height * 5)
-        if self.data["kind"] == "step" and self.data.get("connect"):
-            prev = self.previous_step_center()
-            own = QRectF(x1 - 4, y1 - 4, self.data.get("text_width", 46), self.data.get("text_height", 46))
-            return own.united(QRectF(prev - QPointF(2, 2), prev + QPointF(2, 2)).adjusted(-self.data["width"], -self.data["width"], self.data["width"], self.data["width"])) if prev else own
+        shadow = self.data.get("shadow_radius", 0) * 3 + abs(self.data.get("shadow_offset", 0) or 4)
         if self.data["kind"] in ("text", "step", "speech"):
             rect = self.body_rect()
             if self.data["kind"] == "speech":
                 rect = rect.united(QRectF(self.tail_tip(), self.tail_tip()).adjusted(-5, -5, 5, 5))
-            margin = max(12, self.data.get("glow_radius", 0) * 3,
-                         self.data.get("shadow_radius", 0) * 3 + abs(self.data.get("shadow_offset", 0)))
+            prev = self.previous_step_center() if self.data["kind"] == "step" and self.data.get("connect") else None
+            if prev is not None:
+                rect = rect.united(QRectF(prev - QPointF(2, 2), prev + QPointF(2, 2)))
+            margin = max(14, self.data.get("glow_radius", 0) * 3, width / 2 + 2 + shadow)
             return rect.adjusted(-margin, -margin, margin, margin)
-        margin = max(22, self.data.get("shadow_radius", 0) * 3 + abs(self.data.get("shadow_offset", 0)))
-        bounds = rect.adjusted(-margin, -margin, margin, margin)
+        reach = max(13, width * 4) + width if self.data["kind"] == "arrow" else width / 2 + 2     # Pfeilspitzen sind breiter
+        margin = max(22, reach + shadow)
+        bounds = self.outline_rect().adjusted(-margin, -margin, margin, margin)
         link = self.magnifier_link() if self.data["kind"] == "magnifier" else None
         if link is not None:
             pad = self.data.get("width", 4) + 2
@@ -217,11 +230,29 @@ class Annotation(QGraphicsItem):
         elif self.data["kind"] == "magnifier":
             # Nur das Glas ist anklickbar, nicht der (evtl. entfernte) Quellbereich.
             path.addRect(self.body_rect().adjusted(-22, -22, 22, 22))
+        elif self.data["kind"] not in ("text", "step", "speech"):
+            path.addRect(self.outline_rect().adjusted(-22, -22, 22, 22))       # ohne Schatten und Pfeilspitzen
         else:
             path.addRect(self.boundingRect())
         return path
 
     def paint(self, painter, option, widget=None):
+        """Darf nie scheitern: Eine Ausnahme bei jedem Neuzeichnen würde die ganze App mitreißen."""
+        try:
+            self.draw(painter, option, widget)
+        except Exception:
+            if not self.paint_failed:
+                self.paint_failed = True
+                LOG.exception("Markierung kann nicht gezeichnet werden: %s", self.data.get("kind"))
+            painter.setOpacity(1)
+            if self.data.get("kind") in ("blur", "pixelate", "redact"):       # was verdeckt sein soll, bleibt verdeckt
+                painter.fillRect(self.body_rect(), QColor("#111111"))
+            else:
+                painter.setPen(QPen(QColor("#e5332a"), 2, Qt.PenStyle.DashLine))
+                painter.setBrush(Qt.BrushStyle.NoBrush)
+                painter.drawRect(self.body_rect())
+
+    def draw(self, painter, option, widget=None):
         d = self.data
         kind, color, width = d["kind"], QColor(d["color"]), d["width"]
         x1, y1, x2, y2 = d["points"]
@@ -238,7 +269,7 @@ class Annotation(QGraphicsItem):
                 ink.translate(-area.x(), -area.y())
                 self._painting_shadow = True
                 try:
-                    self.paint(ink, option, widget)
+                    self.draw(ink, option, widget)
                 finally:
                     self._painting_shadow = False
                     ink.end()
@@ -343,7 +374,7 @@ class Annotation(QGraphicsItem):
             scene_rect = rect.translated(self.pos())
             bounds = scene_rect.toAlignedRect()
             crop_box = (bounds.left(), bounds.top(), bounds.right() + 1, bounds.bottom() + 1)
-            param = max(1, d.get("blur", width * 4)) if kind == "blur" else max(2, width * 2)
+            param = max(1, d.get("blur", width * 4)) if kind == "blur" else max(2, round(width * 2))
             cache_key = (kind, id(self.view.source), crop_box, param)
             if getattr(self, "_effect_cache_key", None) != cache_key:
                 crop = self.view.source.crop(crop_box)
@@ -399,7 +430,7 @@ class Annotation(QGraphicsItem):
             font.setBold(True)
             painter.setFont(font)
             painter.drawText(circle, Qt.AlignmentFlag.AlignCenter, d["text"])
-        if self.isSelected():
+        if self.isSelected() and not getattr(self, "_painting_shadow", False):       # der Auswahlrahmen wirft keinen Schatten
             painter.setPen(QPen(QColor("#2563eb"), 1, Qt.PenStyle.DashLine))
             painter.setBrush(Qt.BrushStyle.NoBrush)
             selection = self.body_rect().adjusted(-8, -8, 8, 8)
@@ -443,7 +474,16 @@ class Annotation(QGraphicsItem):
             event.accept()
             return
         if self.resize_before is None:
-            return super().mouseMoveEvent(event)
+            self.dragging, self.snap_shift = True, QPointF()
+            try:
+                super().mouseMoveEvent(event)
+            finally:
+                self.dragging = False
+            if not self.snap_shift.isNull():        # gemeinsam gezogene Markierungen rasten mit ein, ihr Abstand bleibt
+                for item, _before in self.drag_origins:
+                    if item.flags() & QGraphicsItem.GraphicsItemFlag.ItemIsMovable:
+                        item.setPos(item.pos() + self.snap_shift)
+            return
         self.prepareGeometryChange()
         old = self.resize_rect
         corners = [old.topLeft(), old.topRight(), old.bottomRight(), old.bottomLeft()]
@@ -470,13 +510,13 @@ class Annotation(QGraphicsItem):
             event.accept()
             return
         if self.resize_before is not None:
+            before, self.resize_before = self.resize_before, None
             # Der Drehpunkt wandert in die neue Mitte; die Lage gleicht das aus, sonst spränge die Markierung.
             corner = self.body_rect().topLeft()
             place = self.mapToScene(corner)
             self.setTransformOriginPoint(self.body_rect().center())
             self.setPos(self.pos() + place - self.mapToScene(corner))
-            self.view.undo.push(DataCommand(self, self.resize_before, self.serialize()))
-            self.resize_before = None            # erst jetzt: Der Magnet soll die Korrektur nicht einrasten lassen
+            self.view.undo.push(DataCommand(self, before, self.serialize()))
             event.accept()
             return
         super().mouseReleaseEvent(event)
@@ -541,7 +581,7 @@ class Annotation(QGraphicsItem):
     def mouseDoubleClickEvent(self, event):
         if self.data["kind"] in ("text", "speech"):
             dialog = RichTextDialog(self.view, self.data)
-            if dialog.exec() == QDialog.DialogCode.Accepted:
+            if run_modal(dialog) == QDialog.DialogCode.Accepted:
                 text, spans = dialog.result_values()
                 before = self.serialize()
                 after = {key: value for key, value in dict(before, text=text, spans=spans).items() if key != "spans" or spans}
@@ -549,7 +589,7 @@ class Annotation(QGraphicsItem):
         elif self.data["kind"] == "step":
             text, ok = QInputDialog.getMultiLineText(self.view, tr("Text ändern"), tr("Beschriftung"), self.data["text"])
             if ok:
-                before = dict(self.data)
+                before = self.serialize()               # mit der aktuellen Lage, sonst spränge die Nummer zurück
                 after = dict(before, text=text)
                 self.view.undo.push(DataCommand(self, before, after))
         else:

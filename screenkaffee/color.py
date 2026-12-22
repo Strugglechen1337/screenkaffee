@@ -6,7 +6,7 @@ across captures. The shoulder is an SDR rendering choice, not HDR preservation.
 """
 import numpy as np
 from pathlib import Path
-from PIL import Image, ImageCms, PngImagePlugin
+from PIL import Image, ImageCms, PngImagePlugin, UnidentifiedImageError
 from .i18n import tr
 
 try:                                            # registers the JPEG XL reader/writer with Pillow
@@ -78,9 +78,19 @@ def save_png(image: Image.Image, path, metadata=None):
     image.convert("RGBA" if "A" in image.getbands() else "RGB").save(path, format="PNG", icc_profile=srgb_profile(), pnginfo=info)
 
 
+def open_image(path):
+    """Image.open mit verständlichen Meldungen für fehlende und beschädigte Dateien."""
+    try:
+        return Image.open(path)
+    except FileNotFoundError:
+        raise FileNotFoundError(tr("Datei nicht gefunden: {path}", path=path)) from None
+    except UnidentifiedImageError:
+        raise UnidentifiedImageError(tr("Die Datei ist kein lesbares Bild: {path}", path=path)) from None
+
+
 def import_srgb(path):
     """Normalize profiled external images once before editor operations."""
-    with Image.open(path) as source:
+    with open_image(path) as source:
         source.load()
         alpha = source.convert("RGBA").getchannel("A") if "A" in source.getbands() or "transparency" in source.info else None
         if source.info.get("icc_profile"):
@@ -93,6 +103,13 @@ def import_srgb(path):
         if alpha is not None:
             result.putalpha(alpha)
         return result
+
+
+def on_white(image):
+    """Durchsichtige Stellen weiß füllen: für Formate und Werkzeuge ohne Transparenz."""
+    if "A" not in image.getbands() and "transparency" not in image.info:
+        return image.convert("RGB")
+    return Image.alpha_composite(Image.new("RGBA", image.size, "white"), image.convert("RGBA")).convert("RGB")
 
 
 def save_image(image, path, quality=95, metadata=None):
@@ -108,11 +125,7 @@ def save_image(image, path, quality=95, metadata=None):
         raise ValueError(tr("Unterstützte Bildformate: PNG, JPEG, JPEG XL, WebP, TIFF, BMP und GIF."))
     output = image
     if suffix in (".jpg", ".jpeg", ".bmp"):
-        if "A" in image.getbands():
-            background = Image.new("RGBA", image.size, "white")
-            output = Image.alpha_composite(background, image.convert("RGBA")).convert("RGB")
-        else:
-            output = image.convert("RGB")
+        output = on_white(image)
     options = {"icc_profile": srgb_profile()} if suffix in (".jpg", ".jpeg", ".webp", ".tif", ".tiff") else {}
     if suffix in (".jpg", ".jpeg", ".webp", ".jxl"):
         options["quality"] = max(1, min(100, int(quality)))

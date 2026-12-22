@@ -1,4 +1,4 @@
-"""Listen-Widgets, Stylesheet, Hintergrund-Worker der Hauptoberfläche (aus app.py ausgelagert)."""
+"""Listen-Widgets, Stylesheet und Vorschau-Lader der Hauptoberfläche (aus app.py ausgelagert)."""
 import logging
 import json
 import os
@@ -8,7 +8,7 @@ import traceback
 import threading
 import numpy as np
 from PIL import Image
-from PySide6.QtCore import Qt, QEvent, QSize, QTimer, QObject, QThread, Signal, Slot, QUrl, QRect, QPointF
+from PySide6.QtCore import Qt, QEvent, QSize, QTimer, QObject, Signal, Slot, QUrl, QRect, QPointF
 from PySide6.QtGui import QIcon, QPixmap, QColor, QPainter, QDesktopServices, QKeySequence, QShortcut
 from PySide6.QtWidgets import (QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
     QLabel, QPushButton, QComboBox, QSpinBox, QLineEdit, QListWidget, QListWidgetItem,
@@ -277,55 +277,30 @@ def app_icon():
     return QIcon(pix)
 
 
-class Worker(QObject):
-    done = Signal(object)
-    failed = Signal(str)
-    finished = Signal()
-
-    def __init__(self, operation):
-        super().__init__()
-        self.operation = operation
-
-    def run(self):
-        try:
-            self.done.emit(self.operation())
-        except Exception as exc:
-            self.failed.emit(str(exc))
-        finally:
-            self.finished.emit()
-
-
-class TaskDelivery(QObject):
-    """QObject receiver keeps every UI callback on the QApplication thread."""
-    def __init__(self, window, callback):
-        super().__init__(window)
-        self.window, self.callback = window, callback
-
-    @Slot(object)
-    def success(self, result):
-        self.callback(result)
-
-    @Slot(str)
-    def failure(self, message):
-        self.window.fail(message)
-
-
 class ThumbnailLoader(QObject):
     """Lädt Vorschauen schrittweise: pro Takt alle Cache-Treffer im Zeitbudget, aber höchstens ein Original dekodieren.
 
+    Sichtbare kommen zuerst, danach weitere als Vorrat, bis KEEP Karten im Speicher liegen; der Rest folgt beim Scrollen und
+    verdrängt alte. Fertige Karten bleiben beim Neuaufbau der Liste erhalten: Sonst kostete jede neue Aufnahme und jeder
+    Buchstabe in der Suche bei 1000 Aufnahmen drei Sekunden Rechenzeit.
     Neue Listen ersetzen alte Aufträge; der Cache gehört immer zum aktuellen Arbeitsbereich des Besitzers."""
     BUDGET = 0.008            # Sekunden pro Takt, damit die Oberfläche flüssig bleibt
+    KEEP = 200                # fertige Karten im Speicher, je etwa 0,3 MB; sichtbare zählen nicht als Grenze
 
     def __init__(self, owner):
         super().__init__(owner)
-        from collections import deque
+        from collections import OrderedDict
         self.owner = owner
         self.cache = None
+        self.cards = OrderedDict()         # Schlüssel wie in key() → fertige Karte, zuletzt benutzte am Ende
         self.bind()
-        self.jobs = deque()
+        self.jobs, self.done = {}, {}      # Zeile → (Eintrag, Quelle, Art, Favorit): noch ohne Bild / mit Bild
         self.timer = QTimer(self)
         self.timer.setInterval(0)
         self.timer.timeout.connect(self.load_next)
+        bar = owner.list.verticalScrollBar()
+        bar.valueChanged.connect(self.wake)
+        bar.rangeChanged.connect(self.wake)                # Fenstergröße geändert
 
     def bind(self):
         """Cache an den aktuellen Arbeitsbereich binden (nach „Arbeitsbereich wechseln“ einen neuen anlegen)."""
@@ -333,37 +308,89 @@ class ThumbnailLoader(QObject):
         root = Path(self.owner.workspace.root)
         if self.cache is None or self.cache.root != root / "thumbnails":
             self.cache = ThumbnailCache(root)
+            self.cards.clear()
         return self.cache
 
     def reset(self):
         self.timer.stop()
         self.jobs.clear()
+        self.done.clear()
         self.bind()
 
     def enqueue(self, item, source, kind, favorite=False):
-        self.jobs.append((item, source, kind, favorite))
+        """In der Reihenfolge der Liste aufrufen, einmal je Eintrag."""
+        self.jobs[len(self.jobs) + len(self.done)] = (item, source, kind, favorite)
         self.timer.start()
+
+    def wake(self, *_):
+        if self.jobs:
+            self.timer.start()
+
+    def visible(self):
+        """Zeilen im sichtbaren Bereich. Die Einträge laufen von links oben nach rechts unten, also reicht eine Halbierungssuche."""
+        from bisect import bisect_left
+        view = self.owner.list
+        rows, height = range(view.count()), view.viewport().height()
+        def rect(row):
+            return view.visualItemRect(view.item(row))
+        return range(bisect_left(rows, True, key=lambda row: rect(row).bottom() >= 0),
+                     bisect_left(rows, True, key=lambda row: rect(row).top() > height))
+
+    @staticmethod
+    def key(source, kind, favorite):
+        """Ändert sich mit dem Original. Ist es weg, ein OSError."""
+        stat = os.stat(source)
+        return str(source), stat.st_mtime_ns, stat.st_size, kind, favorite
+
+    def reuse(self):
+        """Nach dem Neuaufbau die sichtbaren, schon fertigen Karten sofort wieder einsetzen; sonst flackert die Liste."""
+        for row in self.visible():
+            try:
+                if row in self.jobs and self.key(*self.jobs[row][1:]) in self.cards:
+                    self.load(row)
+            except OSError:
+                continue               # load_next setzt den Platzhalter
+
+    def next_row(self, visible):
+        row = next((row for row in visible if row in self.jobs), None)
+        if row is None and len(self.done) < self.KEEP:
+            row = next(iter(self.jobs), None)
+        return row
+
+    def load(self, row):
+        """Einen Eintrag bebildern; True, wenn dafür ein Original dekodiert wurde."""
+        from .icons import styled_thumbnail
+        item, source, kind, favorite = self.done[row] = self.jobs.pop(row)
+        decoded = False
+        try:
+            key = self.key(source, kind, favorite)
+            if key not in self.cards:
+                path = self.cache.cached(source)
+                if path is None:
+                    decoded = True
+                    path = self.cache.get(source)
+                self.cards[key] = styled_thumbnail(QPixmap(str(path)), kind, 172, 118, favorite=favorite)
+            self.cards.move_to_end(key)
+            card = self.cards[key]
+        except (OSError, ValueError):
+            # Original fehlt oder ist kaputt: graue Platzhalterkarte mit Badge und Favoritenstern.
+            LOG.debug("Vorschau konnte nicht geladen werden: %s", source, exc_info=True)
+            card = styled_thumbnail(QPixmap(), kind, 172, 118, favorite=favorite)
+        item.setIcon(card)
+        return decoded
 
     def load_next(self):
         import time
-        from .icons import styled_thumbnail
-        cache = self.bind()
+        self.bind()
         deadline = time.perf_counter() + self.BUDGET
-        while self.jobs:
-            item, source, kind, favorite = self.jobs.popleft()
-            decoded = False
-            try:
-                path = cache.cached(source)
-                if path is None:
-                    decoded = True
-                    path = cache.get(source)
-                pixmap = QPixmap(str(path))
-            except (OSError, ValueError):
-                # Original fehlt oder ist kaputt: graue Platzhalterkarte mit Badge und Favoritenstern.
-                LOG.debug("Vorschau konnte nicht geladen werden: %s", source, exc_info=True)
-                pixmap = QPixmap()
-            item.setIcon(styled_thumbnail(pixmap, kind, 172, 118, favorite=favorite))
-            if decoded or time.perf_counter() >= deadline:
+        visible = self.visible()
+        while (row := self.next_row(visible)) is not None:
+            if self.load(row) or time.perf_counter() >= deadline:
                 break
-        if not self.jobs:
+        for row in [row for row in self.done if row not in visible][:max(0, len(self.done) - self.KEEP)]:
+            self.jobs[row] = self.done.pop(row)
+            self.jobs[row][0].setIcon(QIcon())
+        while len(self.cards) > self.KEEP + len(visible):
+            self.cards.popitem(last=False)
+        if self.next_row(visible) is None:
             self.timer.stop()

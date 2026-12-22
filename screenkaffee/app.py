@@ -8,23 +8,25 @@ import traceback
 import threading
 import numpy as np
 from PIL import Image
-from PySide6.QtCore import Qt, QSize, QTimer, QObject, QThread, Signal, Slot, QUrl, QRect, QPointF
+from PySide6.QtCore import QItemSelection, QItemSelectionModel, QItemSelectionRange, Qt, QSignalBlocker, QSize, QTimer, QObject, Signal, Slot, QUrl, QRect, QPointF
 from PySide6.QtGui import QAction, QIcon, QPixmap, QColor, QPainter, QDesktopServices, QKeySequence, QShortcut
 from PySide6.QtWidgets import (QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
     QLabel, QPushButton, QComboBox, QSpinBox, QLineEdit, QListWidget, QListWidgetItem,
     QAbstractItemView, QSplitter, QFileDialog, QMessageBox, QInputDialog,
     QSystemTrayIcon, QMenu, QDialog, QTextEdit, QDialogButtonBox, QCheckBox, QToolButton)
-from .workspace import Workspace
-from .color import import_srgb, save_png, save_image
+from .workspace import Workspace, display_time
+from .color import import_srgb, on_white, save_png, save_image
 from .editor import EditorWindow, pil_to_qimage
 from .capture_options import DEFAULTS as CAPTURE_DEFAULTS, EXPORT_FORMATS as CAPTURE_FORMATS, post_process, title_for, validate as validate_capture_options
 from .overlay import SelectionOverlay
 from .hotkeys import DEFAULT_HOTKEYS, ACTIONS
 from .integrations import tool, omarchy_capture, VideoRecorder, android_capture, AndroidRecorder
+from .modal import run_modal
 from .app_widgets import *  # noqa: F401,F403
 from .app_widgets import _arrow_url  # noqa: F401
+from .background import Task
 from .hotkeys import display_hotkey, hotkey_for_settings, action_label
-from .i18n import tr, N_
+from .i18n import decimal, tr, N_
 
 
 def monitor_label(index, screen, primary=None):
@@ -379,12 +381,12 @@ class MainWindow(QMainWindow):
         heading = QLabel(tr("VORSCHAU & DETAILS"))
         heading.setObjectName("eyebrow")
         sidelay.addWidget(heading)
-        self.preview = QLabel(tr("Dein nächster guter Screenshot\nbeginnt hier."))
+        self.preview = QLabel()
         self.preview.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.preview.setMinimumSize(260, 190)
         self.preview.setWordWrap(True)
         sidelay.addWidget(self.preview)
-        self.detail = QLabel(tr("Bereich, Fenster oder Bildschirm aufnehmen.\n\nBilder lassen sich auch hierher ziehen."))
+        self.detail = QLabel()
         self.detail.setWordWrap(True)
         self.detail.setObjectName("muted")
         sidelay.addWidget(self.detail)
@@ -454,6 +456,7 @@ class MainWindow(QMainWindow):
         self.pending_update = None
         self.update_busy = False
         self.update_background = False       # tägliche Suche: keine Fenster, Neustart nur im Leerlauf
+        self.update_restart = False          # True: das Update hat das Beenden ausgelöst, danach wieder starten
         self.update_announced = ""           # schon gemeldete Version, nicht jeden Tag erneut melden
         self.update_checked_at = 0.0         # letzte erfolgreiche Suche (Uhrzeit, zählt auch im Standby weiter)
         self.update_timer = QTimer(self)
@@ -510,7 +513,7 @@ class MainWindow(QMainWindow):
             menu.addAction(tr("Wiederherstellen"), self.restore_trash_selected)
             menu.addAction(tr("Endgültig löschen …"), self.delete_trash_selected)
             menu.addAction(tr("Papierkorb leeren …"), self.empty_trash_view)
-            menu.exec(global_pos)
+            run_modal(menu, global_pos)
             return
         ids = self.selected_ids()
         if ids:
@@ -546,7 +549,7 @@ class MainWindow(QMainWindow):
             menu.addAction(tr("Videos importieren …"), self.import_videos)
             menu.addAction(tr("Gelöschte Aufnahmen wiederherstellen …"), self.restore_deleted)
             menu.addAction(tr("Datenordner öffnen"), lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.workspace.root))))
-        menu.exec(global_pos)
+        run_modal(menu, global_pos)
 
     def open_in_external_editor(self):
         ident = self.require_one()
@@ -761,7 +764,7 @@ class MainWindow(QMainWindow):
             menu.addAction(tr("Nach unten (Strg+↓)"), lambda: self.shift_collection(name, 1))
             menu.addSeparator()
             menu.addAction(tr("Löschen …"), lambda: self.delete_collection(name))
-        menu.exec(self.collection_list.mapToGlobal(position))
+        run_modal(menu, self.collection_list.mapToGlobal(position))
 
     def rename_collection(self, name):
         if not name or name == self.workspace.DEFAULT_COLLECTION:
@@ -784,7 +787,7 @@ class MainWindow(QMainWindow):
         keep = box.addButton(tr("Aufnahmen behalten"), QMessageBox.ButtonRole.AcceptRole)
         drop = box.addButton(tr("Auch Aufnahmen entfernen"), QMessageBox.ButtonRole.DestructiveRole)
         box.addButton(QMessageBox.StandardButton.Cancel)
-        box.exec()
+        run_modal(box)
         if box.clickedButton() not in (keep, drop):
             return
         try:
@@ -890,22 +893,10 @@ class MainWindow(QMainWindow):
         return buttons
 
     def task(self, operation, done, message):
-        thread = QThread(self)
-        worker = Worker(operation)
-        delivery = TaskDelivery(self, done)
-        worker.moveToThread(thread)
-        thread.started.connect(worker.run)
-        worker.done.connect(delivery.success, Qt.ConnectionType.QueuedConnection)
-        worker.failed.connect(delivery.failure, Qt.ConnectionType.QueuedConnection)
-        worker.finished.connect(thread.quit)
-        worker.finished.connect(worker.deleteLater)
-        pair = (thread, worker)
-        self.tasks.append(pair)
-        thread.finished.connect(lambda: self.tasks.remove(pair) if pair in self.tasks else None)
-        thread.finished.connect(thread.deleteLater)
-        thread.finished.connect(delivery.deleteLater)
+        """`operation()` im Hintergrund ausführen, danach `done(Ergebnis)` im Fenster-Thread; Fehler meldet `self.fail`."""
+        task = Task(operation, done, self)
         self.statusBar().showMessage(message)
-        thread.start()
+        task.start()
 
     def blocked(self, feature):
         """True (with a message) if policy.json disables this feature."""
@@ -1298,7 +1289,7 @@ class MainWindow(QMainWindow):
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
         buttons.rejected.connect(dialog.reject)
         layout.addWidget(buttons)
-        dialog.exec()
+        run_modal(dialog)
 
     def remember_region(self, box, metadata):
         origin = metadata.get("desktop_bounds", [0, 0])
@@ -1411,7 +1402,7 @@ class MainWindow(QMainWindow):
         buttons.accepted.connect(dialog.accept)
         buttons.rejected.connect(dialog.reject)
         form.addRow(buttons)
-        if dialog.exec() != QDialog.DialogCode.Accepted:
+        if run_modal(dialog) != QDialog.DialogCode.Accepted:
             return None
         return {"direction": direction.currentData(), "header": header.value(), "footer": footer.value()}
 
@@ -1555,7 +1546,6 @@ class MainWindow(QMainWindow):
             self.thumbnail_loader = ThumbnailLoader(self)
         self.thumbnail_loader.reset()
         selected = set(self.selected_ids(include_trash=True))
-        self.list.clear()
         trash_view = self.in_trash()
         for button in self.media_buttons:
             button.setEnabled(not trash_view)
@@ -1564,27 +1554,49 @@ class MainWindow(QMainWindow):
                 action.setEnabled(not trash_view)
         for button in self.trash_buttons:
             button.setVisible(trash_view)
-        rows = self.workspace.trash_entries() if trash_view else self.workspace.rows(self.search.text(), self.current_collection(), kind=self.type_filter.currentData(),
-            sort=self.sort_order.currentData(), days=self.time_filter.currentData())
+        filters = dict(query=self.search.text(), collection=self.current_collection(), kind=self.type_filter.currentData(),
+                       sort=self.sort_order.currentData(), days=self.time_filter.currentData())
+        rows = self.workspace.trash_entries() if trash_view else self.workspace.rows(**filters)
+        # Dieselbe Ansicht bleibt beim Neuaufbau genau stehen, eine andere Sammlung, Suche oder Sortierung beginnt oben.
+        bar, view = self.list.verticalScrollBar(), (self.workspace.root, trash_view, filters)
+        same_view = view == getattr(self, "listed_view", None)
+        self.listed_view = view
+        position = bar.value() if same_view else 0
+        # Auch die Tastaturposition: Sonst spränge die nächste Pfeiltaste zur ersten Aufnahme.
+        current = self.list.currentItem() and self.list.currentItem().data(Qt.ItemDataRole.UserRole)
+        fallback = min(self.list.currentRow(), len(rows) - 1) if same_view else -1        # Aufnahme entfernt: die nächste
+        current = next((number for number, row in enumerate(rows) if row["id"] == current), fallback)
         rendered = set() if trash_view else self.workspace.rendered_thumbnails()
-        for row in rows:
-            fav = bool(row["favorite"])
-            item = QListWidgetItem(("★ " + row["title"]) if fav else row["title"])
-            item.setTextAlignment(Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop)
-            item.setSizeHint(QSize(188, 148))        # fest: das später geladene Vorschaubild verschiebt sonst das Raster
-            item.setData(Qt.ItemDataRole.UserRole, row["id"])
-            item.setToolTip(f"{row['title']}\n{row['width']} × {row['height']} px\n{row['tags']}".strip())
-            if trash_view:
-                thumb = self.workspace.root / "trash" / (row["id"] + ".thumb.png")
-                if not thumb.exists():
-                    thumb = self.workspace.root / "trash" / row["filename"]
-            else:
-                name = row["id"] + ".thumb.png"
-                thumb = self.workspace.images / (name if row["kind"] != "image" or name in rendered else row["filename"])
-            self.thumbnail_loader.enqueue(item, thumb, row["kind"], favorite=fav)
-            self.list.addItem(item)
-            item.setSelected(row["id"] in selected)
+        # Beim Umbau keine Auswahlmeldungen: Beim Leeren zeigen sie auf gerade entfernte Aufnahmen, beim Füllen würde jede
+        # wieder markierte Aufnahme die große Vorschau neu laden (3000 markierte: 10 s Stillstand).
+        with QSignalBlocker(self.list):
+            self.list.clear()
+            marked = [number for number, row in enumerate(rows) if row["id"] in selected]
+            for row in rows:
+                fav = bool(row["favorite"])
+                item = QListWidgetItem(("★ " + row["title"]) if fav else row["title"])
+                item.setTextAlignment(Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop)
+                item.setSizeHint(QSize(188, 148))        # fest: das später geladene Vorschaubild verschiebt sonst das Raster
+                item.setData(Qt.ItemDataRole.UserRole, row["id"])
+                item.setToolTip(f"{row['title']}\n{row['width']} × {row['height']} px\n{row['tags']}".strip())
+                if trash_view:
+                    thumb = self.workspace.root / "trash" / (row["id"] + ".thumb.png")
+                    if not thumb.exists():
+                        thumb = self.workspace.root / "trash" / row["filename"]
+                else:
+                    name = row["id"] + ".thumb.png"
+                    thumb = self.workspace.images / (name if row["kind"] != "image" or name in rendered else row["filename"])
+                self.thumbnail_loader.enqueue(item, thumb, row["kind"], favorite=fav)
+                self.list.addItem(item)
+            self.mark_rows(marked)
+            if current >= 0:
+                self.list.setCurrentRow(current, QItemSelectionModel.SelectionFlag.NoUpdate)
+            if rows:
+                self.list.visualItemRect(self.list.item(0))          # Raster jetzt aufbauen, erst dann stimmt der Rollbereich
+            bar.setValue(position)
+            self.thumbnail_loader.reuse()
         self.count_label.setText(tr("{count} Aufnahmen", count=len(rows)))
+        self.show_preview()
 
     def in_trash(self):
         return self.collection.currentData() == "trash"
@@ -1611,11 +1623,26 @@ class MainWindow(QMainWindow):
             return None
         return ids[0]
 
+    def mark_rows(self, rows):
+        """Aufsteigende Zeilennummern in einem Zug markieren; einzeln dauert das bei 3000 Aufnahmen Sekunden."""
+        from itertools import groupby
+        model, selection = self.list.model(), QItemSelection()
+        for _, block in groupby(enumerate(rows), lambda pair: pair[1] - pair[0]):       # zusammenhängende Zeilen
+            block = [row for _, row in block]
+            selection.append(QItemSelectionRange(model.index(block[0], 0), model.index(block[-1], 0)))
+        self.list.selectionModel().select(selection, QItemSelectionModel.SelectionFlag.Select)
+
+    def show_hint(self):
+        """Vorschau ohne Auswahl; eine entfernte Aufnahme soll dort nicht stehen bleiben."""
+        self.preview.setText(tr("Dein nächster guter Screenshot\nbeginnt hier."))
+        self.detail.setText(tr("Bereich, Fenster oder Bildschirm aufnehmen.\n\nBilder lassen sich auch hierher ziehen."))
+
     def show_preview(self):
         ids = self.selected_ids()
-        if not ids:
+        row = self.workspace.get(ids[0]) if ids else None
+        if row is None:
+            self.show_hint()
             return
-        row = self.workspace.get(ids[0])
         if not self.inspector_panel.isHidden():        # ausgeblendet: das Original nicht umsonst dekodieren
             pix = QPixmap(str(self.workspace.thumbnail_path(ids[0])))
             dpr = self.devicePixelRatioF() or 1.0
@@ -1625,7 +1652,7 @@ class MainWindow(QMainWindow):
         meta = json.loads(row["metadata"])
         color = tr("HDR → sRGB · SDR-Weiß {nits} cd/m²", nits=meta.get("sdr_white_nits")) if meta.get("hdr") else "sRGB-PNG"
         self.detail.setText(tr("{title}\n\n{width} × {height} Pixel\n{created}\n{color}\n{source}\n\n{tags}", title=row["title"],
-                               width=row["width"], height=row["height"], created=row["created"], color=color,
+                               width=row["width"], height=row["height"], created=display_time(row["created"]), color=color,
                                source=meta.get("backend", "Import"), tags=row["tags"]))
 
     def open_editor(self, ident):
@@ -1654,7 +1681,7 @@ class MainWindow(QMainWindow):
             editor.beautify_settings = self.settings          # zuletzt gewählter Stil gilt auch im Editor
             editor.saved.connect(lambda image: self.add_edited(image, row["title"]))
             editor.projectSaved.connect(lambda image, ident=ident: (
-                self.workspace.update_rendered_thumbnail(ident, image), self.refresh(), self.show_preview()))
+                self.workspace.update_rendered_thumbnail(ident, image), self.refresh()))
             editor.navigate.connect(lambda step, ident=ident, editor=editor: self.navigate_editor(editor, ident, step))
             self.editors.append(editor)
             editor.destroyed.connect(lambda: self.editors.remove(editor) if editor in self.editors else None)
@@ -2001,7 +2028,11 @@ class MainWindow(QMainWindow):
         if len(ids) < 2:
             QMessageBox.information(self, tr("Scrollbilder verbinden"), tr("Mindestens zwei überlappende Bilder auswählen.\nDie Bilder werden in Aufnahmereihenfolge verbunden (ältestes zuerst).\nVorher ggf. feste Kopfzeilen im Editor zuschneiden."))
             return
-        images = [self.rendered(ident) for ident in self.workspace.chronological(ids)]
+        try:
+            images = [self.rendered(ident) for ident in self.workspace.chronological(ids)]
+        except Exception as exc:                      # Video in der Auswahl, Datei fehlt oder ist beschädigt
+            self.fail(str(exc))
+            return
         from .stitch import stitch_vertical
         self.task(lambda: stitch_vertical(images), lambda image: self.add_edited(image, tr("Scrollaufnahme")), tr("Scrollbilder werden ausgerichtet …"))
 
@@ -2035,7 +2066,7 @@ class MainWindow(QMainWindow):
             translate.clicked.connect(open_translation)
         buttons.rejected.connect(dialog.reject)
         layout.addWidget(buttons)
-        dialog.exec()
+        run_modal(dialog)
 
     def qr_selected(self):
         ident = self.require_one()
@@ -2043,7 +2074,7 @@ class MainWindow(QMainWindow):
             return
         try:
             import zxingcpp
-            results = zxingcpp.read_barcodes(np.asarray(self.rendered(ident)))
+            results = zxingcpp.read_barcodes(np.asarray(on_white(self.rendered(ident))))       # kennt keine Transparenz
             self.show_text(tr("QR- und Barcodes"), "\n\n".join(x.text for x in results) or tr("Kein Code gefunden."))
         except ImportError:
             self.fail(tr("QR-Erkennung benötigt das optionale Paket zxing-cpp."))
@@ -2093,7 +2124,7 @@ class MainWindow(QMainWindow):
         try:
             entries = [(self.workspace.get(ident)["title"], self.rendered(ident)) for ident in ids]
             from .document_designer import DocumentDesigner
-            DocumentDesigner(entries, self.workspace.root, self).exec()
+            run_modal(DocumentDesigner(entries, self.workspace.root, self))
         except Exception as exc:
             self.fail(str(exc))
 
@@ -2146,7 +2177,7 @@ class MainWindow(QMainWindow):
         buttons.accepted.connect(dialog.accept)
         buttons.rejected.connect(dialog.reject)
         form.addRow(buttons)
-        if dialog.exec() != QDialog.DialogCode.Accepted:
+        if run_modal(dialog) != QDialog.DialogCode.Accepted:
             return
         folder = QFileDialog.getExistingDirectory(self, tr("Exportordner wählen"))
         if not folder:
@@ -2154,7 +2185,11 @@ class MainWindow(QMainWindow):
         effects = {"scale_percent": scale.value(), "border_width": border.value(), "corner_radius": radius.value(),
                    "shadow_radius": shadow.value(), "grayscale": gray.isChecked()}
         suffix, q = fmt.currentData(), quality.value()
-        items = [(self.workspace.get(i)["title"], self.rendered(i)) for i in ids]
+        try:
+            items = [(self.workspace.get(i)["title"], self.rendered(i)) for i in ids]
+        except Exception as exc:
+            self.fail(str(exc))
+            return
         self.task(lambda: export_batch(items, folder, suffix, effects, q),
                   lambda paths: self.statusBar().showMessage(tr("{count} Bild(er) exportiert nach {folder}", count=len(paths), folder=folder)),
                   tr("Stapelexport läuft …"))
@@ -2167,7 +2202,7 @@ class MainWindow(QMainWindow):
         from .batch import recompress_png
         paths = [self.workspace.path(i) for i in ids]
         self.task(lambda: sum(recompress_png(p) for p in paths),
-                  lambda saved: self.statusBar().showMessage(tr("Neu komprimiert: {size} KB eingespart (verlustfrei)", size=f"{saved / 1024:.1f}")),
+                  lambda saved: self.statusBar().showMessage(tr("Neu komprimiert: {size} KB eingespart (verlustfrei)", size=decimal(f"{saved / 1024:.1f}"))),
                   tr("Bilder werden neu komprimiert …"))
 
     def renumber_selected(self):
@@ -2189,7 +2224,12 @@ class MainWindow(QMainWindow):
         if not ident or self.workspace.get(ident)["kind"] != "image":
             return
         from .quickview import QuickView
-        self.quick_view = QuickView(QPixmap.fromImage(pil_to_qimage(self.rendered(ident))))
+        try:
+            image = self.rendered(ident)
+        except Exception as exc:
+            self.fail(str(exc))
+            return
+        self.quick_view = QuickView(QPixmap.fromImage(pil_to_qimage(image)))
         self.quick_view.show()
         self.quick_view.activateWindow()
 
@@ -2200,7 +2240,6 @@ class MainWindow(QMainWindow):
         all_fav = all(self.workspace.get(i)["favorite"] for i in ids)
         self.workspace.set_favorite(ids, not all_fav)
         self.refresh()
-        self.show_preview()
 
     def edit_details(self):
         ids = self.selected_ids()
@@ -2214,14 +2253,13 @@ class MainWindow(QMainWindow):
                 self.export_copy(ident, title, extension)
         dialog = details_dialog(self, self.workspace, ids, on_export_copy=ask_copy)
         dialog.accepted.disconnect(dialog.apply)        # hier anwenden, damit Fehler verständlich gemeldet werden
-        if dialog.exec() == QDialog.DialogCode.Accepted:
+        if run_modal(dialog) == QDialog.DialogCode.Accepted:
             try:
                 dialog.apply()
             except ValueError as exc:                   # z. B. Sammlungsname länger als 200 Zeichen
                 self.fail(str(exc))
             self.refresh_collections()
             self.refresh()
-            self.show_preview()
         return dialog
 
     def show_media_properties(self):
@@ -2378,7 +2416,7 @@ class MainWindow(QMainWindow):
         trash = self.workspace.root / "trash"
         size = sum(p.stat().st_size for p in trash.glob("*") if p.is_file() and not self.workspace.get(p.name.split(".")[0]))
         if QMessageBox.question(self, tr("Papierkorb leeren"), tr("Alle gelöschten Aufnahmen endgültig löschen?\n{size} MB werden freigegeben.",
-                                                                  size=f"{size / (1024 * 1024):.2f}")) == QMessageBox.StandardButton.Yes:
+                                                                  size=decimal(f"{size / (1024 * 1024):.2f}"))) == QMessageBox.StandardButton.Yes:
             try:
                 self.workspace.empty_trash()
             except Exception as exc:
@@ -2391,7 +2429,7 @@ class MainWindow(QMainWindow):
         if not entries:
             QMessageBox.information(self, tr("Wiederherstellen"), tr("Der Papierkorb enthält keine gelöschten Aufnahmen."))
             return
-        labels = [f"{row['title']} · {row['created']} · {row['id'][:6]}" for row in entries]
+        labels = [f"{row['title']} · {display_time(row['created'])} · {row['id'][:6]}" for row in entries]
         label, ok = QInputDialog.getItem(self, tr("Aufnahme wiederherstellen"), tr("Gelöschte Aufnahme"), labels, editable=False)
         if ok:
             try:
@@ -2443,6 +2481,8 @@ class MainWindow(QMainWindow):
                 problems = self.apply_hotkeys()
                 if problems:
                     QMessageBox.warning(self, tr("Tastenkürzel"), "\n".join(problems.values()))
+            except (UnicodeDecodeError, json.JSONDecodeError):
+                self.fail(tr("Unbekanntes Einstellungsformat."))
             except Exception as exc:
                 self.fail(str(exc))
 
@@ -2626,7 +2666,7 @@ class MainWindow(QMainWindow):
             dialog.accept()
         buttons.accepted.connect(check)
         buttons.rejected.connect(dialog.reject)
-        if dialog.exec() == QDialog.DialogCode.Accepted:
+        if run_modal(dialog) == QDialog.DialogCode.Accepted:
             self.settings.update(capture_values())
             self.settings.update({key: box.isChecked() for key, box in boxes.items()})
             old_language = self.settings.get("language", "auto")
@@ -2764,7 +2804,7 @@ class MainWindow(QMainWindow):
         buttons.accepted.connect(dialog.accept)
         buttons.rejected.connect(dialog.reject)
         form.addRow(buttons)
-        if dialog.exec() != QDialog.DialogCode.Accepted:
+        if run_modal(dialog) != QDialog.DialogCode.Accepted:
             return
         mic = microphone.currentData() if microphone.currentIndex() >= 0 else microphone.currentText()
         system_source = system.currentData() if system.currentIndex() >= 0 else system.currentText()
@@ -2871,6 +2911,7 @@ class MainWindow(QMainWindow):
         limit = getattr(self, "stop_timer", None)
         if limit is not None:
             limit.stop()
+            limit.deleteLater()
             self.stop_timer = None
 
     def stop_recording_by_limit(self):
@@ -2953,7 +2994,7 @@ class MainWindow(QMainWindow):
         if open_designer:
             try:
                 from .document_designer import DocumentDesigner
-                DocumentDesigner(entries, self.workspace.root, self).exec()
+                run_modal(DocumentDesigner(entries, self.workspace.root, self))
             except Exception as exc:
                 self.fail(str(exc))
         return ids
@@ -2998,7 +3039,7 @@ class MainWindow(QMainWindow):
         if self.isVisible():
             geometry = self.geometry()
             dialog.move(geometry.center().x() - dialog.width() // 2, geometry.top() + 90)
-        if dialog.exec() and dialog.chosen is not None:
+        if run_modal(dialog) and dialog.chosen is not None:
             QTimer.singleShot(0, dialog.chosen.trigger)
         return dialog
 
@@ -3007,8 +3048,9 @@ class MainWindow(QMainWindow):
         from .cleanup import scan, cleanup_dialog
 
         def show(report):
-            cleanup_dialog(self, self.workspace, report, on_change=lambda: (self.refresh_collections(), self.refresh())).exec()
-        self.task(lambda: scan(self.workspace), show, tr("Aufnahmen werden geprüft …"))
+            run_modal(cleanup_dialog(self, self.workspace, report, on_change=lambda: (self.refresh_collections(), self.refresh())))
+        workspace, rows = self.workspace, [dict(row) for row in self.workspace.rows()]      # SQLite nur in diesem Thread lesen
+        self.task(lambda: scan(workspace, rows=rows), show, tr("Aufnahmen werden geprüft …"))
 
     def toggle_timelapse(self):
         if self.timelapse is not None:
@@ -3196,7 +3238,8 @@ class MainWindow(QMainWindow):
         interactive = os.environ.get("QT_QPA_PLATFORM") != "offscreen"
 
         def welcome():
-            if finished is not None and finished.get("minimized") and not finished.get("error") and not self.isVisible():
+            unseen = finished is not None and (finished.get("minimized") or finished.get("relaunch") is False)
+            if unseen and not finished.get("error") and not self.isVisible():
                 self.tray.showMessage("screenkaffee", tr("screenkaffee wurde auf Version {version} aktualisiert.", version=__version__))
             elif finished is not None:
                 self.show_update_result(finished)
@@ -3286,6 +3329,7 @@ class MainWindow(QMainWindow):
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok)
         buttons.accepted.connect(dialog.accept)
         layout.addWidget(buttons)
+        dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         self.whats_new = dialog
         dialog.show()
         return dialog
@@ -3354,7 +3398,7 @@ class MainWindow(QMainWindow):
                                  "Einstellungen bleiben erhalten.", tag=result.tag, version=__version__, size=f"{size / 1e6:.0f}"),
                               QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, self)
             box.setDetailedText(result.notes or tr("Keine Release-Notizen."))
-            if box.exec() != QMessageBox.StandardButton.Yes:
+            if run_modal(box) != QMessageBox.StandardButton.Yes:
                 return
         self.download_update(result, variant, auto)
 
@@ -3459,8 +3503,12 @@ class MainWindow(QMainWindow):
         return progress, window
 
     def download_update(self, release, variant, auto=False):
+        from shiboken6 import isValid
         from . import updater
         from .progress import Cancelled
+        previous = getattr(self, "update_window", None)
+        if previous is not None and isValid(previous):       # Rest eines gescheiterten Versuchs
+            previous.deleteLater()
         progress, window = self.download_window(tr("Update"), tr("screenkaffee {version} wird geladen", version=release.tag.lstrip("v")),
                                                 show=not self.update_background)
         self.update_window = window
@@ -3524,7 +3572,9 @@ class MainWindow(QMainWindow):
                 self.tray.showMessage("screenkaffee", text)
             return
         self.statusBar().showMessage(tr("Update {tag} wird installiert, screenkaffee startet gleich neu …", tag=tag))
-        self.quit_app()
+        self.update_restart = True
+        if not self.quit_app():
+            self.update_restart = False
 
     def restore_previous_version(self):
         if self.blocked("update"):
@@ -3647,6 +3697,7 @@ class MainWindow(QMainWindow):
             self.save_settings()
         dialog.accepted.connect(accepted)
         dialog.finished.connect(finished)
+        dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         self.setup_dialog = dialog
         dialog.show()
         return dialog
@@ -3684,7 +3735,9 @@ class MainWindow(QMainWindow):
         data = os.environ.get("SCREENKAFFEE_DATA")
         custom = data if data and Path(data).resolve() != (root / "data").resolve() else None
         try:
-            if self.update_background and not self.isVisible():
+            if not (self.update_restart or getattr(self, "restart_requested", False)):
+                updater.stay_closed_after(root)          # „Beenden“ gewählt: nur installieren
+            elif self.update_background and not self.isVisible():
                 updater.start_minimized_after(root)
             updater.launch_helper(updater.helper_command(package, variant, root, os.getpid(), custom))
         except OSError:

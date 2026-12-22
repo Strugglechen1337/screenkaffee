@@ -8,16 +8,11 @@ import time
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import QDialog, QHBoxLayout, QLabel, QProgressBar, QPushButton, QVBoxLayout
 
-from .i18n import language, tr
+from .i18n import decimal, tr
 
 
 class Cancelled(Exception):
     """Der Nutzer hat den Download abgebrochen."""
-
-
-def decimal(text):
-    """Dezimalkomma auf Deutsch, Punkt auf Englisch."""
-    return text if language() == "en" else text.replace(".", ",")
 
 
 def megabytes(value):

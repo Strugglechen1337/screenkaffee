@@ -43,8 +43,19 @@ def write_srt(captions, path):
     temporary.replace(path)
 
 
+def read_text(path):
+    """Untertitel gibt es auch in den älteren Windows-Kodierungen UTF-16 und Windows-1252."""
+    data = Path(path).read_bytes()
+    if data.startswith((b"\xff\xfe", b"\xfe\xff")):
+        return data.decode("utf-16", errors="replace")
+    try:
+        return data.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        return data.decode("cp1252", errors="replace")
+
+
 def read_srt(path):
-    content = Path(path).read_text(encoding="utf-8-sig").replace("\r\n", "\n")
+    content = read_text(path).replace("\r\n", "\n")
     captions = []
     for block in re.split(r"\n\s*\n", content.strip()):
         lines = block.splitlines()

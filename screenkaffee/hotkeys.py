@@ -110,6 +110,8 @@ class WindowsHotkeys(QAbstractNativeEventFilter):
     """Global hotkeys per action. Registration can fail if another program owns the key."""
     BASE_ID = 0x5052
 
+    PRINT_KEY = 0x2C
+
     def __init__(self, callbacks):
         super().__init__()
         import ctypes
@@ -123,7 +125,8 @@ class WindowsHotkeys(QAbstractNativeEventFilter):
         self.print_action = None
         self.print_down = False
         self.pending = []
-        self.timer = QTimer()
+        self.timer = QTimer()               # läuft nur nach einem Tastendruck; ein Dauertakt weckte den PC 50-mal pro Sekunde
+        self.timer.setSingleShot(True)
         self.timer.timeout.connect(self.deliver_pending)
 
     def deliver_pending(self):
@@ -131,17 +134,22 @@ class WindowsHotkeys(QAbstractNativeEventFilter):
         for action in pending:
             self.callbacks[action]()
 
+    def queue_print(self):
+        """Erst nach dem Tastatur-Hook aufnehmen: Windows wartet auf dessen Antwort."""
+        self.pending.append(self.print_action)
+        self.timer.start(0)
+
     def print_event(self, message, modifiers=0):
         if not self.print_action or modifiers:
             return False
         if message in (0x100, 0x104):
             if not self.print_down:
-                self.pending.append(self.print_action)
+                self.queue_print()
             self.print_down = True
         elif message in (0x101, 0x105):
             # Some keyboards emit PrintScreen on release only.
             if not self.print_down:
-                self.pending.append(self.print_action)
+                self.queue_print()
             self.print_down = False
         return True
 
@@ -156,7 +164,7 @@ class WindowsHotkeys(QAbstractNativeEventFilter):
         user.CallNextHookEx.restype = c.c_ssize_t
         user.UnhookWindowsHookEx.argtypes = [wintypes.HANDLE]
         def callback(code, message, address):
-            if code >= 0 and c.cast(address, c.POINTER(wintypes.DWORD))[0] == 0x2C:
+            if code >= 0 and c.cast(address, c.POINTER(wintypes.DWORD))[0] == self.PRINT_KEY:
                 modifiers = any(user.GetAsyncKeyState(k) & 0x8000 for k in (0x10, 0x11, 0x12, 0x5B, 0x5C))
                 if self.print_event(message, modifiers):
                     return 1
@@ -167,7 +175,6 @@ class WindowsHotkeys(QAbstractNativeEventFilter):
         if not self.hook:
             self.print_action = None
             return False
-        self.timer.start(20)
         return True
 
     def bind(self, bindings):

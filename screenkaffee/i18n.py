@@ -89,6 +89,11 @@ def catalog():
     return _catalog
 
 
+def decimal(text):
+    """Dezimalkomma auf Deutsch, Punkt auf Englisch."""
+    return text if language() == "en" else text.replace(".", ",")
+
+
 def tr(text, **values):
     """Text in der eingestellten Sprache; fehlt eine Übersetzung, bleibt der deutsche Text."""
     if language() == "en":

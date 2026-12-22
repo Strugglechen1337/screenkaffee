@@ -5,6 +5,7 @@ from PySide6.QtGui import QColor, QGuiApplication, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import QApplication, QMenu, QWidget
 
 from .editor_items import pil_to_qimage
+from .modal import run_modal
 
 ZOOM_MIN, ZOOM_MAX = 0.1, 4.0
 
@@ -109,7 +110,7 @@ class PinnedImage(QWidget):
         return menu
 
     def contextMenuEvent(self, event):
-        self.build_menu().exec(event.globalPos())
+        run_modal(self.build_menu(), event.globalPos())
 
 
 OPEN = []           # hält angeheftete Fenster am Leben, auch wenn der Editor geschlossen wird

@@ -16,7 +16,14 @@ def _is_real_win32_display():
     return sys.platform == "win32" and os.environ.get("QT_QPA_PLATFORM", "").lower() != "offscreen"
 
 
+def _answers(user32, hwnd):
+    """Reagiert das Fenster noch? Nach 0,1 s ohne Antwort gilt es als hängend."""
+    from ctypes import c_size_t
+    return bool(user32.SendMessageTimeoutW(hwnd, 0, c_size_t(0), c_size_t(0), 0x3, 100, None))    # WM_NULL; SMTO_ABORTIFHUNG, SMTO_BLOCK
+
+
 def _force_win32_foreground(hwnd):
+    """Holt das Fenster nach vorn, auch gegen die Sperre von Windows (dafür kurz an das vordere Programm gekoppelt)."""
     if not _is_real_win32_display() or not hwnd:
         return
     try:
@@ -27,7 +34,7 @@ def _force_win32_foreground(hwnd):
         fg_tid = user32.GetWindowThreadProcessId(fg, None) if fg else 0
         cur_tid = kernel32.GetCurrentThreadId()
         attached = False
-        if fg_tid and fg_tid != cur_tid:
+        if fg_tid and fg_tid != cur_tid and _answers(user32, fg):        # an ein hängendes Programm gekoppelt hingen wir mit
             attached = bool(user32.AttachThreadInput(fg_tid, cur_tid, True))
         try:
             user32.BringWindowToTop(hwnd)

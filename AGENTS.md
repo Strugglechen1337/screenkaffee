@@ -10,14 +10,16 @@ mit korrekten (SDR-)Farben; Start ohne Installation. Oberfläche: Deutsch und En
 - Vom Nutzer ausgeschlossen (nicht bauen): Cloud-Sharing, KI-Editor, weitere UI-Sprachen außer Deutsch/Englisch, Übersetzung von erkanntem Text, Schaltfläche „Text erkennen“ und „Sensible Daten erkennen“ (entfernt 28.10.2026).
 - Single Source of Truth für den Stand: `screenkaffee/parity.py` (`FEATURES`). Ein Eintrag wird
   nur `implemented`, wenn Code UND Test existieren. Nie schönreden; `FEATURES.md` stimmt dazu.
-- Tests: `.\.venv\Scripts\python.exe -m pytest -q` (aktuell 590 grün, 4 X11-Opt-in übersprungen). Neue Funktion = neuer Test.
+- Tests: `.\.venv\Scripts\python.exe -m pytest -q` (aktuell 722 grün, 4 X11-Opt-in übersprungen). Neue Funktion = neuer Test.
+- **Damit die App nicht einfriert:** Hintergrundarbeit nur über `MainWindow.task()` oder `background.Job`, nie `moveToThread`. Python-Objekte, an die Qt eigene Threads anschließt (`QAudioOutput`), durch `background.prepare_for_threads()` schicken. Kein `AttachThreadInput` und kein `SendMessage` an fremde Fenster ohne vorherige Prüfung, ob sie antworten (`overlay._answers`). Die Datenbank des Fensters nur im Fenster-Thread benutzen; Hintergrundarbeit bekommt gelesene Zeilen oder öffnet einen eigenen `Workspace`.
+- **Damit nichts im Speicher liegen bleibt:** Dialoge und Kontextmenüs nur mit `modal.run_modal()` öffnen, nie direkt mit `.exec()`. Fenster ohne `exec` brauchen `WA_DeleteOnClose`. Widgets mit Rückrufen auf `self` brauchen ein Elternfenster (sonst Kreis, den Python nicht auflöst).
 - **Übersetzung (ab 1.2.0):** Jeder sichtbare Text läuft durch `tr("deutscher Text", platzhalter=…)` aus `screenkaffee/i18n.py`; Konstanten mit `N_()` markieren und bei der Anzeige `tr(wert)`. Englisch steht in `screenkaffee/i18n_en/{general,app,editor}.py` (deutscher Text → englischer Text). Keine f-Strings in `tr()` – Platzhalter benutzen. `scripts/i18n_check.py` zeigt fehlende/unübersetzte Texte; `tests/test_i18n.py` verlangt für jedes `tr("…")` einen englischen Eintrag. Tests laufen auf Deutsch (`SCREENKAFFEE_LANG=de` in `conftest.py`).
 - Dateien UTF-8 schreiben (Windows-Konsole zeigt Umlaute teils kaputt, Dateien sind ok).
 - Keine automatischen Uploads, keine Telemetrie. Alles lokal. Netzfunktionen gibt es nur zwei: den Updater (`updater.py`, standardmäßig aus, nur lesend gegen die öffentlichen GitHub-Releases, ohne Token) und „Aufs Handy senden“ (`lanshare.py`, lokaler Server nur im WLAN, nur auf Klick, endet beim Schließen).
 - Auf Windows nicht Python systemweit installieren; `.venv` im Projekt nutzen.
 
 ## Struktur
-- `screenkaffee/app.py` Workspace-GUI (`MainWindow`), Menüs, Aufnahme-Auslöser, Einstellungen; `app_widgets.py` Listen-Widgets, `STYLE`, Worker (von `app.py` re-exportiert). `MainWindow` (~2100 Zeilen) ist weiter zu groß und der nächste Umbaukandidat – nur mit Handabnahme auf Windows anfassen.
+- `screenkaffee/app.py` Workspace-GUI (`MainWindow`), Menüs, Aufnahme-Auslöser, Einstellungen; `app_widgets.py` Listen-Widgets, `STYLE`, Vorschau-Lader (von `app.py` re-exportiert); `background.py` Hintergrundarbeit; `modal.py` Dialoge öffnen und freigeben; `tempfolders.py` eigene Temp-Ordner wegräumen. `MainWindow` (~2100 Zeilen) ist weiter zu groß und der nächste Umbaukandidat – nur mit Handabnahme auf Windows anfassen.
 - `capture.py`, `windows_capture.py` (WGC/FP16 scRGB), `linux_capture.py` (grim/slurp/Portal), `color.py` (HDR→sRGB)
 - `editor.py` (Ansicht + Fenster), `editor_items.py` (Annotation, Geometrie, Move-/DataCommand), `editor_commands.py` (übrige Undo-Befehle) – `editor.py` re-exportiert alles, bestehende Importe bleiben gültig; `effects.py`, `richtext.py` Editor + Effekte + gemischte Textformatierung (Spans); Projekte als JSON neben dem Original
 - `autostart.py` Autostart beim Anmelden (Einstellungen → Checkbox; `--minimized` startet im Tray)
@@ -270,9 +272,24 @@ Tests dazu: `tests/test_review_2026_12.py` (jeder Fall schlug vor der Behebung f
   - Export: `batch.with_suffix_from` ergänzt die Endung auch bei Namen mit Punkten („Bericht 22.12.2026“); bei neuen Speicherdialogen mit mehreren Dateitypen verwenden.
   - Schicker Screenshot: lange Bilder schneller und mit begrenztem Rand (`auto_padding`), durchsichtige Stellen nicht mehr schwarz, lange Titel gekürzt, Vorschau wächst mit.
   - Live-Zeichnen: H kehrt zur eingestellten Zeit zurück, Klick setzt einen Punkt, Alt+F4 beendet sauber.
-  - Editor: Gedrehte Markierungen springen beim Größenändern nicht mehr. `resize_before` muss in `Annotation.__init__` vor `setPos` gesetzt sein.
+  - Editor: Gedrehte Markierungen springen beim Größenändern nicht mehr.
 - Ändert ein Werkzeug der Claude-App Ordner unter `%LOCALAPPDATA%`, landen sie womöglich nur in deren privater Kopie. Die echte Installation deshalb über das normale Terminal aktualisieren.
 - Schneller bauen: Die Ketten x64 + Setup x64, ARM64 + Setup ARM64 und Linux sind unabhängig und liefen gleichzeitig in rund 4,5 Minuten.
+
+## Stand 22.12.2026 (drittes Review: Einfrieren, Speicher, große Sammlungen – Claude), noch in keinem Release
+Tests: `tests/test_review_2026_12c.py` und `tests/test_rundgang.py` (löst jede Aktion von Hauptfenster und Editor aus, mit und ohne Auswahl, Bild und Video; meldet Ausnahmen und liegen gebliebene Fenster). Neue Menüpunkte prüft der Rundgang von selbst.
+- **Einfrieren, drei Ursachen:**
+  - Hintergrundaufgabe: Das Hilfsobjekt wurde im eigenen Thread gelöscht. Qt hält dabei eine Sperre und wartet auf Python, das Fenster hält Python und wartet auf dieselbe Sperre. Traf etwa jede 40. bis 500. Aufgabe, wenn gleichzeitig ein Fenster entstand; seit 0.10.1 oder früher.
+  - Video-Editor: dasselbe beim ersten Stopp nach dem Abspielen (Ton-Thread von Qt). PySide fragt je Objekt nur einmal nach, `prepare_for_threads` erledigt das beim Anlegen.
+  - Aufnahme bei hängendem Programm im Vordergrund: Die App hing mit, bis es wieder reagierte.
+  - Nachstellen: `BUSY`-Skripte im Test (eigener Prozess mit Zeitlimit). Ein Einfrieren steht in keinem Protokoll; native Aufrufketten zeigen es sofort.
+- **Speicher:** Jeder geschlossene Editor blieb samt Bild im Speicher (`tool_combo` ohne Elternfenster, 8 MB je Full-HD-Bild), ebenso fast alle Dialoge und Kontextmenüs. `OPENBLAS_NUM_THREADS=1` in `__init__.py` muss vor dem ersten `numpy` stehen (sonst rund 350 MB reserviert). `QVideoWidget` lässt nur in der Offscreen-Testoberfläche Speicher wachsen, unter echtem Windows nicht.
+- **Große Sammlungen:** `ThumbnailLoader` zeichnet nur sichtbare Karten und einen Vorrat (`KEEP`) und verwendet fertige wieder (Schlüssel: Pfad, Änderungszeit, Größe, Art, Favorit). 1000 Aufnahmen: vorher bei jeder Änderung 2,8 s Rechenzeit und 387 MB, jetzt sofort und 133 MB. `refresh()` meldet keine Auswahl (`QSignalBlocker`), behält Rollposition (`listed_view`), Auswahl und Tastaturposition; viele Zeilen mit `mark_rows()` markieren.
+- **Editor:** `boundingRect()` muss alles umfassen, was `draw()` malt (`outline_rect`), sonst bleiben Reste stehen. `paint()` lässt keine Ausnahme durch und verdeckt bei Fehlern Weichzeichnen, Verpixeln und Schwärzen deckend. `dragging`, `snap_shift`, `drag_origins`, `paint_failed` stehen in `Annotation.__init__` vor `setFlags`/`setPos`.
+- **Bilder und Texte:** `color.open_image` statt `Image.open` für fremde Dateien, `color.on_white` vor dem Umwandeln nach RGB (durchsichtig wird sonst schwarz), `workspace.display_time` und `i18n.decimal` für angezeigte Zeiten und Zahlen, `subtitles.read_text` für ältere Zeichensätze. Vorschaudateien nur über `ThumbnailCache.load`/`reduced` (andere Threads schreiben mit).
+- **Sonstiges:** `stitch.overlap_rows` rund zehnmal schneller. Aufräumen fand nie Duplikate (Datenbankzugriff im Hintergrund-Thread). `updater.stay_closed_after`: „Beenden“ mit wartendem Update installiert, startet aber nicht neu (`update_restart`). Eigene Druck-Taste ohne Dauertakt (`hotkeys.PRINT_KEY`). Temp-Ordner fremder Programme und des Browsers werden nach 24 Stunden entfernt, nie `screenkaffee-video-*` (Wiederherstellung).
+- **Beim Testen beachten:** `QTest.qWait` hält Python fest, Hintergrundaufgaben kommen dann nicht voran; `pump()` aus `test_rundgang.py` nehmen. `conftest.py` leert am Ende die Zwischenablage (sonst Absturz beim Beenden der Offscreen-Oberfläche).
+- **Offen:** zwei echte Monitore, ARM64 und Omarchy am Gerät, echte Druck-Taste, Webcam und Mikrofon.
 
 ## Funktions-Poster (README)
 - Ab 1.2.0 vom Nutzer gestaltete Poster: `docs/screenkaffee-features.png` (Deutsch, in `README.md`) und `docs/screenkaffee-features-en.png` (Englisch, in `README.en.md`). Englische README `README.en.md` bei README-Änderungen mitpflegen (Menünamen aus `i18n_en`). Ältere Vorlage: `docs/screenkaffee-features.png` stand oben in der README; Quelle war `docs/poster.html` (reines HTML/CSS, 1600 px breit). Bei neuen großen Funktionen oder neuer Version Text dort ändern und neu rendern:

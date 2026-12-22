@@ -11,6 +11,7 @@ from PySide6.QtWidgets import (QDialog, QWidget, QVBoxLayout, QHBoxLayout, QForm
 from .documents import DocumentOptions, export_pdf, export_docx, export_html, export_image_document
 from .editor import pil_to_qimage
 from .i18n import tr
+from .modal import run_modal
 
 
 class DocumentDesigner(QDialog):
@@ -186,6 +187,8 @@ class DocumentDesigner(QDialog):
                                       (self.page_break, options.page_break), (self.image_before_text, options.image_before_text),
                                       (self.use_filename_as_title, options.use_filename_as_title)]:
                     widget.setChecked(value)
+            except (UnicodeDecodeError, json.JSONDecodeError):
+                QMessageBox.warning(self, tr("Vorlage konnte nicht geladen werden"), tr("Unbekannte Dokumentvorlage."))
             except Exception as exc:
                 QMessageBox.warning(self, tr("Vorlage konnte nicht geladen werden"), str(exc))
 
@@ -219,7 +222,7 @@ class DocumentDesigner(QDialog):
             view.setWidget(content)
             layout.addWidget(view)
             self.remove_previews()               # die Seiten sind jetzt als Bilder geladen
-            dialog.exec()
+            run_modal(dialog)
         except Exception as exc:
             self.remove_previews()
             QMessageBox.warning(self, tr("Vorschau fehlgeschlagen"), str(exc))

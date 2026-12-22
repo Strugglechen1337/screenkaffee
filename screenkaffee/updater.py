@@ -334,20 +334,32 @@ def apply(package, root, pid=None, wait=wait_for_exit):
     (root / STAGING / "done.json").write_text(json.dumps(info, ensure_ascii=False), encoding="utf-8")
 
 
-def start_minimized_after(root):
-    """Vor dem Helferstart: Das Update kam im Hintergrund, die neue Version soll wieder im Infobereich starten."""
+def _mark_release(root, **flags):
     path = Path(root) / STAGING / "release.json"
     try:
         info = json.loads(path.read_text(encoding="utf-8"))
-        path.write_text(json.dumps({**info, "minimized": True}, ensure_ascii=False), encoding="utf-8")
+        path.write_text(json.dumps({**info, **flags}, ensure_ascii=False), encoding="utf-8")
     except (ValueError, OSError, TypeError):
         pass                             # dann startet sie mit Fenster
+
+
+def start_minimized_after(root):
+    """Vor dem Helferstart: Das Update kam im Hintergrund, die neue Version soll wieder im Infobereich starten."""
+    _mark_release(root, minimized=True)
+
+
+def stay_closed_after(root):
+    """Vor dem Helferstart: Der Nutzer hat „Beenden“ gewählt, die neue Version wird nur installiert."""
+    _mark_release(root, relaunch=False)
 
 
 def relaunch(root, variant, data_dir=None):
     command = [str(Path(root) / LAUNCHERS[variant])]
     try:
-        if json.loads((Path(root) / STAGING / "release.json").read_text(encoding="utf-8")).get("minimized"):
+        info = json.loads((Path(root) / STAGING / "release.json").read_text(encoding="utf-8"))
+        if info.get("relaunch") is False:
+            return
+        if info.get("minimized"):
             command.append("--minimized")
     except (ValueError, OSError, AttributeError):
         pass

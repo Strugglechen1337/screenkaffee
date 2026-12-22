@@ -2,6 +2,7 @@ from PySide6.QtGui import QPainter
 from PySide6.QtCore import QRectF
 from .editor import pil_to_qimage
 from .i18n import tr
+from .modal import run_modal
 
 
 def print_area(viewport, dpi_x, dpi_y, margin_mm=0):
@@ -33,5 +34,5 @@ def print_images(parent, images, margin_mm=0):
     from PySide6.QtWidgets import QDialog
     printer = QPrinter(QPrinter.PrinterMode.HighResolution)
     dialog = QPrintDialog(printer, parent)
-    if dialog.exec() == QDialog.DialogCode.Accepted:
+    if run_modal(dialog) == QDialog.DialogCode.Accepted:
         paint_images(printer, images, margin_mm)

@@ -2,7 +2,8 @@ from .i18n import tr
 from pathlib import Path
 import json
 import mimetypes
-from PIL import Image, ImageCms
+from PIL import ImageCms
+from .color import open_image
 
 
 def media_properties(path, kind="image", metadata=None):
@@ -12,7 +13,7 @@ def media_properties(path, kind="image", metadata=None):
               tr("Medientyp"): kind, tr("MIME-Typ"): mimetypes.guess_type(path.name)[0],
               tr("Geändert (Unixzeit)"): stat.st_mtime, tr("Aufnahmemetadaten"): metadata or {}}
     if kind == "image":
-        with Image.open(path) as image:
+        with open_image(path) as image:
             values.update({tr("Breite"): image.width, tr("Höhe"): image.height, tr("Format"): image.format,
                            tr("Farbmodus"): image.mode, tr("Bildanzahl"): getattr(image, "n_frames", 1), tr("DPI"): image.info.get("dpi")})
             if image.info.get("icc_profile"):

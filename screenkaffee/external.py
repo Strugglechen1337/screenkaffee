@@ -5,9 +5,11 @@ import sys
 import tempfile
 from pathlib import Path
 from .i18n import tr
+from .tempfolders import remove_old_folders
 
 
 def export_temp(image, folder=None):
+    remove_old_folders()
     folder = Path(folder or tempfile.mkdtemp(prefix="screenkaffee-extern-"))
     path = folder / "bearbeiten.png"
     image.save(path)

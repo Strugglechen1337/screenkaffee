@@ -105,7 +105,7 @@ def main():
             print(text)
         return 1 if report.get("capture_error") else 0
     workspace = Workspace()
-    logging.basicConfig(filename=workspace.root / "screenkaffee.log", level=logging.WARNING,
+    logging.basicConfig(filename=workspace.root / "screenkaffee.log", level=logging.WARNING, encoding="utf-8",
                         format="%(asctime)s %(levelname)s %(message)s")
     crash_dialogs = []
     def exception_hook(kind, value, tb):
@@ -205,6 +205,9 @@ def main():
         autostart.refresh()
     except OSError:
         logging.warning("Autostart-Eintrag konnte nicht aktualisiert werden", exc_info=True)
+    import threading
+    from .tempfolders import remove_old_folders
+    threading.Thread(target=remove_old_folders, daemon=True).start()
     if args.files:
         for path in args.files:
             window.open_external_image(str(path.resolve()))

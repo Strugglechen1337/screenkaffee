@@ -7,7 +7,7 @@ import base64
 import io
 from pathlib import Path
 from PIL import Image, ImageFilter
-from PySide6.QtCore import Qt, QPointF, QRectF, Signal, Slot, QThread, QTimer, QSize
+from PySide6.QtCore import Qt, QPointF, QRectF, Signal, Slot, QTimer, QSize
 from PySide6.QtGui import (QColor, QImage, QPainter, QPen, QBrush, QFont,
     QPixmap, QPolygonF, QTransform, QKeySequence, QShortcut, QUndoCommand, QUndoStack, QPainterPath, QAction)
 from PySide6.QtWidgets import (QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (QApplication, QMainWindow, QWidget, QVBoxLayout, 
     QInputDialog, QLabel, QSpinBox, QComboBox, QFileDialog, QMessageBox,
     QDialog, QDialogButtonBox, QSizePolicy, QFormLayout, QCheckBox, QDoubleSpinBox, QLineEdit, QMenu, QToolButton)
 from .color import save_png, save_image, srgb_profile
+from .modal import run_modal
 from .richtext import RichTextDialog, base_font, draw_text
 
 
@@ -257,9 +258,10 @@ class EditorView(QGraphicsView):
 
     def snap_position(self, item, new_pos, threshold=6):
         """Magnet: align a dragged item's edges/centre with other items and the canvas within a few pixels."""
-        rect = item.body_rect().translated(new_pos)
+        rect = self._scene_body(item).translated(new_pos - item.pos())
         limit = threshold / max(.05, self.view_scale())
-        others = [QRectF(self.crop_rect)] + [o.body_rect().translated(o.pos()) for o in self.annotations() if o is not item]
+        others = [QRectF(self.crop_rect)] + [self._scene_body(o) for o in self.annotations()
+                                             if o is not item and (o.locked() or not o.isSelected())]    # Auswahl zieht mit
         best = {}
         for axis, mine in (("x", (rect.left(), rect.center().x(), rect.right())), ("y", (rect.top(), rect.center().y(), rect.bottom()))):
             for other in others:
@@ -550,6 +552,8 @@ class EditorView(QGraphicsView):
     def paste_annotations(self):
         from PySide6.QtWidgets import QApplication
         mime = QApplication.clipboard().mimeData()
+        if mime is None:                        # leere oder gerade gesperrte Zwischenablage
+            return
         if mime.hasFormat("application/x-prism-annotations"):
             self.undo.beginMacro(tr("Markierungen einfügen"))
             for data in json.loads(bytes(mime.data("application/x-prism-annotations"))):
@@ -636,10 +640,7 @@ class EditorView(QGraphicsView):
             self.viewport().update()
             return
         if self.tool == "picker":
-            x, y = int(pos.x()), int(pos.y())
-            rgb = self.source.convert("RGB").getpixel((x, y))
-            value = "#%02X%02X%02X" % rgb
-            self.colorPicked.emit(value)
+            self.colorPicked.emit(self.color_under(pos).upper())
             return
         if self.tool in ("text", "step", "speech"):
             if self.tool in ("text", "speech"):
@@ -939,7 +940,7 @@ class EditorView(QGraphicsView):
                 menu.addAction(tr("Rahmen …"), window.border_dialog)
             if hasattr(window, "image_effects"):
                 menu.addAction(tr("Größe / Rahmen / Effekte …"), window.image_effects)
-        menu.exec(event.globalPos())
+        run_modal(menu, event.globalPos())
 
     def render_image(self):
         self.scene().clearSelection()
@@ -1023,7 +1024,10 @@ class EditorWindow(QMainWindow):
         self.tools = QToolBar(tr("Werkzeuge"))
         self.tools.setMovable(False)
         self.addToolBar(self.tools)
-        self.tool_combo = QComboBox()
+        # Nur noch der innere Merker für das Werkzeug. Ohne Elternfenster hielten seine Rückrufe jeden geschlossenen Editor
+        # samt Bild im Speicher (Full HD: 8 MB je Öffnen).
+        self.tool_combo = QComboBox(self)
+        self.tool_combo.hide()
         for label, tool in [(tr("Auswählen / Verschieben"), "select"), (tr("Pfeil"), "arrow"),
             (tr("Linie"), "line"), (tr("Rechteck"), "rectangle"), (tr("Ellipse"), "ellipse"),
             (tr("Text"), "text"), (tr("Sprechblase"), "speech"), (tr("Schrittnummer"), "step"), (tr("Marker"), "highlight"),
@@ -1372,7 +1376,7 @@ class EditorWindow(QMainWindow):
         buttons.accepted.connect(dialog.accept)
         buttons.rejected.connect(dialog.reject)
         form.addRow(buttons)
-        if dialog.exec() != QDialog.DialogCode.Accepted:
+        if run_modal(dialog) != QDialog.DialogCode.Accepted:
             return
         try:
             image = cut_out(self.view.source, axis.currentData(), start.value(), end.value(), gap=gap_box.value(), torn=torn_box.value())
@@ -1801,7 +1805,13 @@ class EditorWindow(QMainWindow):
         timer.timeout.connect(render)
         refresh = lambda *_: timer.start()
         self.view.undo.indexChanged.connect(refresh)
-        dialog.destroyed.connect(lambda *_: self.view.undo.indexChanged.disconnect(refresh))
+
+        def release(*_):
+            try:
+                self.view.undo.indexChanged.disconnect(refresh)
+            except RuntimeError:
+                pass                    # der Editor wurde samt Vorschau geschlossen, die Verbindung ist schon gelöst
+        dialog.destroyed.connect(release)
         original_resize = dialog.resizeEvent
         dialog.resizeEvent = lambda event: (original_resize(event), show())[0]
         dialog.destroyed.connect(lambda *_: self._output_preview is dialog and setattr(self, "_output_preview", None))
@@ -1895,7 +1905,7 @@ class EditorWindow(QMainWindow):
         buttons.accepted.connect(dialog.accept)
         buttons.rejected.connect(dialog.reject)
         form.addRow(buttons)
-        if dialog.exec() != QDialog.DialogCode.Accepted:
+        if run_modal(dialog) != QDialog.DialogCode.Accepted:
             return
         data = dict(self.view.effects)
         data["watermark_position"] = position.currentData()
@@ -1956,7 +1966,7 @@ class EditorWindow(QMainWindow):
         buttons.accepted.connect(dialog.accept)
         buttons.rejected.connect(dialog.reject)
         form.addRow(buttons)
-        if dialog.exec() != QDialog.DialogCode.Accepted:
+        if run_modal(dialog) != QDialog.DialogCode.Accepted:
             return
         self.apply_effect_values({key: widget.isChecked() if isinstance(widget, QCheckBox) else widget.text() if isinstance(widget, QLineEdit) else widget.value()
                                   for key, widget in controls.items()})
@@ -2052,7 +2062,7 @@ class EditorWindow(QMainWindow):
         buttons.accepted.connect(dialog.accept)
         buttons.rejected.connect(dialog.reject)
         form.addRow(buttons)
-        if dialog.exec() != QDialog.DialogCode.Accepted:
+        if run_modal(dialog) != QDialog.DialogCode.Accepted:
             return
         values = {key: widget.isChecked() if isinstance(widget, QCheckBox) else widget.text() if isinstance(widget, QLineEdit) else widget.value()
                   for key, widget in controls.items()}

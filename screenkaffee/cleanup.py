@@ -9,6 +9,7 @@ from pathlib import Path
 
 from PIL import Image
 from .i18n import language, tr
+from .workspace import ThumbnailCache, display_time
 
 SIMILAR = 5                      # höchstens so viele abweichende Bits gelten als „sehr ähnlich“
 BIG_VIDEO = 50 * 1000 * 1000
@@ -113,17 +114,18 @@ def is_identical(first, second):
     return first.hash == second.hash and (first.width, first.height) == (second.width, second.height)
 
 
-def scan(workspace, now=None, progress=None):
+def scan(workspace, now=None, progress=None, rows=None):
+    """In einem Hintergrund-Thread `rows` mitgeben: Die Datenbank darf nur der Thread lesen, der sie geöffnet hat."""
     now = now or datetime.now(timezone.utc)
-    rows = workspace.rows()
+    rows = workspace.rows() if rows is None else rows
+    cache = ThumbnailCache(workspace.root)           # dieselben kleinen Vorschauen wie in der Liste, statt voller Originale
     images, report = [], Report(scanned=len(rows))
     for index, row in enumerate(rows):
         entry = Entry(row["id"], row["title"], row["created"], row["kind"], entry_bytes(workspace, row),
                       row["width"] or 0, row["height"] or 0, favorite=bool(row["favorite"]))
         if row["kind"] == "image":
             try:
-                with Image.open(workspace.thumbnail_path(row["id"])) as image:
-                    entry.hash = dhash(image)
+                entry.hash = dhash(cache.load(workspace.thumbnail_file(row)))
             except (OSError, ValueError):
                 pass
             images.append(entry)
@@ -164,15 +166,16 @@ def cleanup_dialog(parent, workspace, report, on_change=None):
     layout.addWidget(tree)
     dialog.tree, dialog.summary = tree, summary
     suggested = set(report.suggested())
+    cache = ThumbnailCache(workspace.root)
 
     def add_entry(section, entry, note=""):
-        item = QTreeWidgetItem(section, [entry.title + (f"  ({note})" if note else ""), human(entry.bytes), entry.created[:16].replace("T", " ")])
+        item = QTreeWidgetItem(section, [entry.title + (f"  ({note})" if note else ""), human(entry.bytes), display_time(entry.created)])
         item.setData(0, Qt.ItemDataRole.UserRole, entry.ident)
         if not entry.favorite:
             item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
             item.setCheckState(0, Qt.CheckState.Checked if entry.ident in suggested else Qt.CheckState.Unchecked)
         try:
-            item.setIcon(0, QIcon(QPixmap(str(workspace.thumbnail_path(entry.ident)))))
+            item.setIcon(0, QIcon(QPixmap(str(cache.get(workspace.thumbnail_path(entry.ident))))))
         except Exception:
             pass
         return item
@@ -219,19 +222,28 @@ def cleanup_dialog(parent, workspace, report, on_change=None):
             return
         if QMessageBox.question(dialog, tr("Aufräumen"), tr("{count} Aufnahmen in den Papierkorb verschieben?", count=len(ids))) != QMessageBox.StandardButton.Yes:
             return
+        removed, problem = set(), None
         for ident in ids:
-            workspace.remove(ident)
+            try:
+                workspace.remove(ident)
+            except (OSError, ValueError) as exc:          # z. B. in einem anderen Programm geöffnet: Rest trotzdem erledigen
+                problem = exc
+            else:
+                removed.add(ident)
         report.trash_bytes = folder_bytes(workspace.root / "trash")
         stack = [tree.topLevelItem(i) for i in range(tree.topLevelItemCount())]
         while stack:
             item = stack.pop()
             stack += [item.child(i) for i in range(item.childCount())]
-            if item.data(0, Qt.ItemDataRole.UserRole) in ids:
+            if item.data(0, Qt.ItemDataRole.UserRole) in removed:
                 item.parent().removeChild(item)
         empty_button.setText(tr("Papierkorb leeren ({size}) …", size=human(report.trash_bytes)))
         update_summary()
         if on_change:
             on_change()
+        if problem is not None:
+            QMessageBox.warning(dialog, tr("Aufräumen"), tr("{count} Aufnahme(n) ließen sich nicht verschieben:\n{error}",
+                                                            count=len(ids) - len(removed), error=problem))
 
     def empty():
         if not report.trash_bytes:
@@ -239,10 +251,15 @@ def cleanup_dialog(parent, workspace, report, on_change=None):
         if QMessageBox.question(dialog, tr("Papierkorb leeren"),
                                 tr("Den Papierkorb endgültig leeren? {size} werden frei. Das lässt sich nicht rückgängig machen.", size=human(report.trash_bytes))) != QMessageBox.StandardButton.Yes:
             return
-        freed = workspace.empty_trash()
-        report.trash_bytes = 0
-        empty_button.setText(tr("Papierkorb leeren ({size}) …", size="0 B"))
-        update_summary()
+        try:
+            freed = workspace.empty_trash()
+        except (OSError, ValueError) as exc:
+            QMessageBox.warning(dialog, tr("Papierkorb leeren"), str(exc))
+            return
+        finally:
+            report.trash_bytes = folder_bytes(workspace.root / "trash")
+            empty_button.setText(tr("Papierkorb leeren ({size}) …", size=human(report.trash_bytes)))
+            update_summary()
         QMessageBox.information(dialog, tr("Papierkorb leeren"), tr("{size} freigegeben.", size=human(freed)))
     row = QHBoxLayout()
     remove_button = QPushButton(tr("Angekreuzte in den Papierkorb"))

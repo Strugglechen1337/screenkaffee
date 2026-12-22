@@ -1,5 +1,6 @@
 import json
 import sys
+import tempfile
 import uuid
 import xml.etree.ElementTree as ET
 import pytest
@@ -52,7 +53,8 @@ def test_video_region_whole_desktop_and_interrupt_still_save(tmp_path):
     assert FakeRecorder.created[0].started[1]["region"] is None and target.exists()
 
 
-def test_video_region_validates_input_and_reports_recorder_errors(tmp_path):
+def test_video_region_validates_input_and_reports_recorder_errors(tmp_path, monkeypatch):
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))          # der Aufnahmeordner bleibt bei Fehlern absichtlich liegen
     with pytest.raises(SystemExit):
         cli.run_capture(["--videoregion"], recorder_factory=FakeRecorder)
     with pytest.raises(ValueError):

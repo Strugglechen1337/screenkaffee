@@ -1,6 +1,6 @@
 """Lineal: Abstände in Pixeln messen – im Aufnahme-Overlay (Taste L oder „Bildschirm ausmessen“) und im Editor."""
 import math
-from .i18n import tr
+from .i18n import decimal, tr
 
 from PySide6.QtCore import Qt, QPointF, QRectF
 from PySide6.QtGui import QColor, QFont, QPen
@@ -30,7 +30,7 @@ def label(values):
     text = tr('{length} px  ·  B {width}  ·  H {height}', length=round(values['length']), width=round(values['dx']), height=round(values['dy']))
     if values["dx"] and values["dy"]:
         incline = math.degrees(math.atan2(values["dy"], values["dx"]))         # Neigung gegen die Waagerechte, 0–90°
-        text += f"  ·  {incline:.1f}°".replace(".", ",")
+        text += "  ·  " + decimal(f"{incline:.1f}°")
     return text
 
 

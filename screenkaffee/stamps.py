@@ -4,6 +4,7 @@ from .i18n import N_, tr
 import uuid
 from PIL import Image, ImageDraw, ImageFont
 from .color import import_srgb, save_png
+from .modal import run_modal
 from .workspace import portable_root
 
 
@@ -91,6 +92,6 @@ def choose_stamp(parent):
     listing.itemDoubleClicked.connect(lambda _: dialog.accept())
     layout.addWidget(buttons)
     refresh()
-    if dialog.exec() == QDialog.DialogCode.Accepted and listing.currentItem():
+    if run_modal(dialog) == QDialog.DialogCode.Accepted and listing.currentItem():
         return library.entries()[listing.currentItem().data(Qt.ItemDataRole.UserRole)][1]
     return None

@@ -157,6 +157,7 @@ def test_new_version_starts_in_the_tray_only_after_a_background_update(window, m
     monkeypatch.setattr(updater.subprocess, "Popen", lambda command, **options: started.append(command))
     window.pending_update = (tmp_path / "neu", "windows-x64", "v99.0.0")
     window.update_background = background
+    window.update_restart = True                     # so ruft es restart_for_update auf
     window.setVisible(visible)
     assert window.launch_pending_update()
     updater.relaunch(root, "windows-x64", tmp_path / "daten")

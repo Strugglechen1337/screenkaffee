@@ -7,7 +7,7 @@ import base64
 import io
 from pathlib import Path
 from PIL import Image, ImageFilter
-from PySide6.QtCore import Qt, QPointF, QRectF, Signal, Slot, QThread
+from PySide6.QtCore import Qt, QPointF, QRectF, Signal, Slot
 from PySide6.QtGui import (QColor, QImage, QPainter, QPen, QBrush, QFont,
     QPixmap, QPolygonF, QTransform, QKeySequence, QShortcut, QUndoCommand, QUndoStack, QPainterPath)
 from PySide6.QtWidgets import (QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
