@@ -3267,7 +3267,9 @@ class MainWindow(QMainWindow):
         def operation():
             try:
                 return updater.latest_release(repo)
-            except updater.UpdateError as exc:
+            except Exception as exc:           # jede Ursache melden, sonst bliebe die Suche bis zum Neustart gesperrt
+                if not isinstance(exc, updater.UpdateError):
+                    LOG.warning("Update-Suche fehlgeschlagen", exc_info=True)
                 return exc
         self.update_busy = True
         self.task(operation, lambda result: self.update_checked(result, auto, quiet), tr("Suche nach Updates …"))

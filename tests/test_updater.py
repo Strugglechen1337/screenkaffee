@@ -1,9 +1,11 @@
 """Selbst-Update aus GitHub-Releases (ohne Netz: GitHub wird durch einen Fake-Opener ersetzt)."""
 import hashlib
+import http.client
 import io
 import json
 import sys
 import tarfile
+import time
 import zipfile
 
 import pytest
@@ -248,6 +250,47 @@ def test_update_check_messages(qt_app, tmp_path, monkeypatch):
     monkeypatch.setattr(window, "download_update", lambda *args: downloads.append(args))
     window.update_checked(updater.Release("v99.0.0", (99, 0, 0)), auto=True, quiet=True)
     assert downloads and downloads[0][1:] == ("windows-x64", True)
+
+
+class BrokenResponse(io.BytesIO):
+    """Die Verbindung endet mitten in der Antwort (http.client meldet das nicht als OSError)."""
+    def read(self, *args):
+        raise http.client.IncompleteRead(b"")
+
+
+def test_dropped_connection_is_reported_as_update_error(tmp_path):
+    with pytest.raises(updater.UpdateError, match="nicht erreichbar"):
+        updater.latest_release("o/r", lambda request, timeout=None: BrokenResponse())
+    package = make_zip({"screenkaffee/screenkaffee.exe": b"MZ"})
+    working = fake_github(release_payload(package))
+    release = updater.latest_release("o/r", working)
+    def opener(request, timeout=None):
+        return BrokenResponse() if request.full_url.endswith("/assets/1") else working(request, timeout)
+    with pytest.raises(updater.UpdateError, match="nicht erreichbar"):
+        updater.download(release, "screenkaffee-Windows-x64.zip", tmp_path / "paket.zip", opener)
+
+
+def test_failed_check_does_not_block_the_next_one(qt_app, tmp_path, monkeypatch):
+    """Nach einem unerwarteten Fehler blieb die Suche früher bis zum Neustart der App gesperrt."""
+    window = window_for(tmp_path)
+    answers = [RuntimeError("unerwartet"), updater.Release("v0.0.1", (0, 0, 1))]
+    def latest(repo):
+        answer = answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+    monkeypatch.setattr(updater, "latest_release", latest)
+    def check():
+        window.check_updates(quiet=True)
+        deadline = time.monotonic() + 10
+        while (window.tasks or window.update_busy) and time.monotonic() < deadline:
+            qt_app.processEvents()
+            time.sleep(0.005)
+    monkeypatch.setattr(window, "fail", lambda message: None)
+    check()
+    assert not window.update_busy and "unerwartet" in window.statusBar().currentMessage()
+    check()
+    assert not answers and "ist aktuell" in window.statusBar().currentMessage()
 
 
 def test_ready_update_waits_for_open_editor_and_runs_on_quit(qt_app, tmp_path, monkeypatch):

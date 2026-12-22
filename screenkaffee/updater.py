@@ -7,6 +7,7 @@ Beim ersten Start danach zeigt die App, was neu ist, und räumt ``_update`` auf.
 """
 from dataclasses import dataclass, field
 import hashlib
+import http.client
 import json
 import os
 from pathlib import Path
@@ -114,7 +115,7 @@ def _release(url, opener):
                   for asset in data.get("assets", [])}
         return Release(data.get("tag_name", ""), parse_version(data.get("tag_name", "")), data.get("body") or "",
                        data.get("html_url", ""), assets)
-    except OSError as exc:                                  # Verbindung bricht beim Lesen ab
+    except (OSError, http.client.HTTPException) as exc:     # Verbindung bricht beim Lesen ab
         raise UpdateError(tr("GitHub ist nicht erreichbar: {reason}", reason=exc)) from exc
     except (ValueError, KeyError, TypeError, AttributeError) as exc:     # z. B. Anmeldeseite eines Hotel-WLANs
         raise UpdateError(tr("Die Antwort von GitHub war nicht lesbar. Besteht eine Internetverbindung ohne Anmeldeseite?")) from exc
@@ -143,14 +144,17 @@ def download(release, name, target, opener=None, progress=None):
     target = Path(target)
     target.parent.mkdir(parents=True, exist_ok=True)
     digest, done = hashlib.sha256(), 0
-    with _open(_request(asset["url"], "application/octet-stream"), opener, timeout=60) as response, \
-            open(target, "wb") as output:
-        while chunk := response.read(1 << 20):
-            output.write(chunk)
-            digest.update(chunk)
-            done += len(chunk)
-            if progress:
-                progress(done, asset.get("size") or 0)
+    try:
+        with _open(_request(asset["url"], "application/octet-stream"), opener, timeout=60) as response, \
+                open(target, "wb") as output:
+            while chunk := response.read(1 << 20):
+                output.write(chunk)
+                digest.update(chunk)
+                done += len(chunk)
+                if progress:
+                    progress(done, asset.get("size") or 0)
+    except http.client.HTTPException as exc:                # Verbindung bricht beim Laden ab
+        raise UpdateError(tr("GitHub ist nicht erreichbar: {reason}", reason=exc)) from exc
     if digest.hexdigest() != expected:
         target.unlink(missing_ok=True)
         raise UpdateError(tr("Die Prüfsumme des heruntergeladenen Pakets stimmt nicht. Das Update wurde verworfen."))
