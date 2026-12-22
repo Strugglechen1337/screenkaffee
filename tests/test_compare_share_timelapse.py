@@ -149,8 +149,9 @@ def test_share_serves_only_the_shared_files_under_the_secret_path(tmp_path):
         time.sleep(0.1)
         assert share.downloads == 1 and lanshare.status_text(share) == "✓ 1× heruntergeladen"
         base = share.url.rsplit("/", 2)[0]
+        other = share.token[:-1] + ("y" if share.token.endswith("x") else "x")
         for wrong in (base + "/", base + "/falsch/", share.url + "file/2", share.url + "file/../bild.png",
-                      share.url.replace(share.token, share.token[:-1] + "x")):
+                      share.url.replace(share.token, other)):
             with pytest.raises(urllib.error.HTTPError) as error:
                 fetch(wrong)
             assert error.value.code == 404
