@@ -33,6 +33,14 @@ def split_title_extension(title):
     return title, None
 
 
+def with_suffix_from(path, selected_filter, known):
+    """Endung des gewählten Dateityps anhängen, wenn der Name keine bekannte hat („Bericht 22.12.2026“ hat keine)."""
+    if Path(path).suffix.lower() in known:
+        return str(path)
+    match = re.search(r"\*(\.[a-z0-9]+)", selected_filter or "")
+    return str(path) + (match.group(1) if match else "")
+
+
 def export_any(image, title, path, quality=95):
     """Save one image as a picture, or as a one-page PDF / Word document when the path ends in .pdf / .docx."""
     path = Path(path)

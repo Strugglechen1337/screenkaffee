@@ -47,12 +47,15 @@ def gradient(size, colors, angle=135):
     width, height = size
     start, end = (np.array(Image.new("RGB", (1, 1), color).getpixel((0, 0)), dtype=np.float32) for color in colors)
     rad = np.deg2rad(angle - 90)
-    x = np.linspace(0, 1, width, dtype=np.float32)[None, :]
-    y = np.linspace(0, 1, height, dtype=np.float32)[:, None]
-    t = x * np.cos(rad) * width + y * np.sin(rad) * height
-    t = (t - t.min()) / max(1e-6, float(t.max() - t.min()))
-    pixels = start + (end - start) * t[..., None]
-    return Image.fromarray(pixels.clip(0, 255).astype(np.uint8), "RGB").convert("RGBA")
+    x = np.linspace(0, 1, width, dtype=np.float32) * float(np.cos(rad)) * width
+    y = np.linspace(0, 1, height, dtype=np.float32) * float(np.sin(rad)) * height
+    span = max(1e-6, float(np.ptp(x) + np.ptp(y)))
+    across = ((x - x.min()) / span)[None, :, None] * (end - start)
+    down = ((y - y.min()) / span)[:, None, None] * (end - start) + start
+    pixels = np.empty((height, width, 3), dtype=np.uint8)
+    for top in range(0, height, 256):          # streifenweise: lange Scrollaufnahmen bräuchten sonst Gigabytes
+        pixels[top:top + 256] = (down[top:top + 256] + across).clip(0, 255)
+    return Image.fromarray(pixels, "RGB").convert("RGBA")
 
 
 def rounded(image, radius):
@@ -78,10 +81,28 @@ def font(size):
     return ImageFont.load_default(size=size)
 
 
+def auto_padding(width, height):
+    """Etwa 7 % der langen Seite; bei langen Scrollaufnahmen begrenzt die kurze Seite den Rand."""
+    return max(24, round(min(max(width, height) * 0.07, min(width, height) * 0.25)))
+
+
+def shorten(draw, text, text_font, space):
+    """Text mit „…“ kürzen, bis er in space Pixel passt."""
+    if draw.textlength(text, font=text_font) <= space:
+        return text
+    while text and draw.textlength(text + "…", font=text_font) > space:
+        text = text[:-1].rstrip()
+    return text + "…" if text else ""
+
+
 def add_frame(image, kind, title=""):
     """Fensterleiste über das Bild setzen. Die Leistenhöhe wächst mit der Bildbreite."""
-    if kind == "none":
-        return image.convert("RGB")
+    if kind == "none":                         # durchsichtige Stellen zeigen später den Hintergrund
+        return image.convert("RGBA" if image.has_transparency_data else "RGB")
+    if image.has_transparency_data:            # im Fenster liegen sie auf Weiß, nicht auf Schwarz
+        clear = image.convert("RGBA")
+        image = Image.new("RGB", image.size, "white")
+        image.paste(clear, (0, 0), clear)
     bar = max(28, round(image.width * 0.028))
     dark = kind == "mac-dark"
     background = "#2b2b2e" if dark else ("#ffffff" if kind == "windows" else "#ececee")
@@ -107,8 +128,10 @@ def add_frame(image, kind, title=""):
                 draw.line((cx - unit / 2, cy, cx + unit / 2, cy), fill=color, width=max(1, bar // 24))
     if title:
         text_font = font(max(10, round(bar * 0.42)))
+        left, right = (bar * 0.5, image.width - bar * 4.4) if kind == "windows" else (bar * 2.6, image.width - bar * 0.5)
+        title = shorten(draw, title, text_font, right - left)
         width = draw.textlength(title, font=text_font)
-        x = bar * 0.5 if kind == "windows" else (image.width - width) / 2
+        x = left if kind == "windows" else min(max(left, (image.width - width) / 2), right - width)
         draw.text((x, bar / 2), title, fill="#d0d0d4" if dark else "#4a4a4e", font=text_font, anchor="lm")
     return framed
 
@@ -118,7 +141,7 @@ def beautify(image, options=None, **overrides):
     options = Options.from_dict({**(options.to_dict() if isinstance(options, Options) else options or {}), **overrides})
     content = add_frame(image, options.frame, options.title)
     card = rounded(content, options.radius)
-    pad = options.padding if options.padding >= 0 else max(24, round(max(card.size) * 0.07))
+    pad = options.padding if options.padding >= 0 else auto_padding(*card.size)
     width, height = card.width + 2 * pad, card.height + 2 * pad
     ratio = next((r for key, _, r in ASPECTS if key == options.aspect), None)
     if ratio:
@@ -131,10 +154,11 @@ def beautify(image, options=None, **overrides):
     x, y = (width - card.width) // 2, (height - card.height) // 2
     if options.shadow and pad > 0:
         blur = max(4, min(pad // 2, round(max(card.size) * 0.025)))
+        mask = Image.new("L", (width, height), 0)          # nur die Deckkraft weichzeichnen, Schwarz bleibt Schwarz
+        mask.paste(card.getchannel("A").point(lambda value: value * 0.45), (x, y + blur // 2))
         shadow = Image.new("RGBA", (width, height), (0, 0, 0, 0))
-        alpha = card.getchannel("A").point(lambda value: value * 0.45)
-        shadow.paste(Image.new("RGBA", card.size, (0, 0, 0, 255)), (x, y + blur // 2), alpha)
-        canvas.alpha_composite(shadow.filter(ImageFilter.GaussianBlur(blur)))
+        shadow.putalpha(mask.filter(ImageFilter.GaussianBlur(blur)))
+        canvas.alpha_composite(shadow)
     canvas.alpha_composite(card, (x, y))
     return canvas.convert("RGB")
 
@@ -162,7 +186,13 @@ def beautify_dialog(parent, image, settings=None, on_save=None, title=""):
     dialog = QDialog(parent)
     dialog.setWindowTitle(tr("Schicker Screenshot"))
     layout = QHBoxLayout(dialog)
-    dialog.preview = QLabel()
+    class Preview(QLabel):
+        def resizeEvent(self, event):
+            super().resizeEvent(event)
+            timer.start()                     # Vorschau wächst mit dem Fenster
+
+    timer = QTimer(dialog)
+    dialog.preview = Preview()
     dialog.preview.setAlignment(Qt.AlignmentFlag.AlignCenter)
     dialog.preview.setMinimumSize(560, 400)
     layout.addWidget(dialog.preview, 1)
@@ -242,16 +272,20 @@ def beautify_dialog(parent, image, settings=None, on_save=None, title=""):
         on_save(finished_image())
         save.setText(tr("Gespeichert ✓"))
 
-    timer = QTimer(dialog)
+    def changed(_=None):
+        copy.setText(tr("In Zwischenablage kopieren"))       # „Kopiert ✓“ gilt nur für das vorige Aussehen
+        save.setText(tr("Als neue Aufnahme speichern"))
+        timer.start()
+
     timer.setSingleShot(True)
     timer.setInterval(120)
     timer.timeout.connect(refresh)
     for widget in (dialog.style, dialog.frame, dialog.aspect):
-        widget.currentIndexChanged.connect(lambda _: timer.start())
+        widget.currentIndexChanged.connect(changed)
     for widget in (dialog.padding, dialog.radius):
-        widget.valueChanged.connect(lambda _: timer.start())
-    dialog.title.textChanged.connect(lambda _: timer.start())
-    dialog.shadow.toggled.connect(lambda _: timer.start())
+        widget.valueChanged.connect(changed)
+    dialog.title.textChanged.connect(changed)
+    dialog.shadow.toggled.connect(changed)
     copy.clicked.connect(do_copy)
     save.clicked.connect(do_save)
     close.clicked.connect(dialog.accept)
@@ -266,7 +300,7 @@ def beautify_size(image, options):
     """Endgröße ohne das Bild zu rendern."""
     bar = 0 if options.frame == "none" else max(28, round(image.width * 0.028))
     width, height = image.width, image.height + bar
-    pad = options.padding if options.padding >= 0 else max(24, round(max(width, height) * 0.07))
+    pad = options.padding if options.padding >= 0 else auto_padding(width, height)
     width, height = width + 2 * pad, height + 2 * pad
     ratio = next((r for key, _, r in ASPECTS if key == options.aspect), None)
     if ratio:

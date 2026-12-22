@@ -80,6 +80,7 @@ class DocumentDesigner(QDialog):
         self.preview.setAlignment(Qt.AlignmentFlag.AlignCenter)
         editing.addWidget(self.preview, 1)
         self.entry_title = QLineEdit()
+        self.entry_title.textEdited.connect(self.rename_current)
         editing.addWidget(self.entry_title)
         self.comment = QTextEdit()
         self.comment.setPlaceholderText(tr("Beschreibung / Anweisung zu dieser Aufnahme …"))
@@ -100,6 +101,27 @@ class DocumentDesigner(QDialog):
         layout.addWidget(self.status)
         if self.list.count():
             self.list.setCurrentRow(0)
+        self.exported = self.content()          # Stand, der schon exportiert ist oder nichts Eigenes enthält
+
+    def content(self):
+        """Titel, Beschreibungen und Reihenfolge – das, was nur in diesem Fenster steht."""
+        return [(entry[0], entry[2]) for entry in self.ordered_entries()]
+
+    def rename_current(self, text):
+        if self.list.currentItem() is not None:
+            self.list.currentItem().setText(text)
+
+    def unsaved(self):
+        """Geänderte Texte oder Reihenfolge; nur entfernte Bilder sind kein Verlust, sie liegen weiter im Arbeitsbereich."""
+        known = iter(self.exported)
+        return not all(entry in known for entry in self.content())
+
+    def done(self, result):
+        if self.unsaved() and QMessageBox.question(self, tr("Dokument schließen?"),
+                tr("Titel, Beschreibungen oder Reihenfolge wurden geändert und noch nicht exportiert. Beim Schließen gehen sie verloren.\n\n"
+                   "Trotzdem schließen?")) != QMessageBox.StandardButton.Yes:
+            return
+        super().done(result)
 
     def save_entry(self):
         if self.current is not None:
@@ -170,6 +192,7 @@ class DocumentDesigner(QDialog):
     def preview_pdf(self):
         try:
             import pypdfium2 as pdfium
+            self.remove_previews()               # auch Reste älterer Versionen, die nie gelöscht wurden
             folder = self.root / "document-previews"
             folder.mkdir(exist_ok=True)
             path = folder / (uuid.uuid4().hex + ".pdf")
@@ -195,9 +218,20 @@ class DocumentDesigner(QDialog):
                         page.close()
             view.setWidget(content)
             layout.addWidget(view)
+            self.remove_previews()               # die Seiten sind jetzt als Bilder geladen
             dialog.exec()
         except Exception as exc:
+            self.remove_previews()
             QMessageBox.warning(self, tr("Vorschau fehlgeschlagen"), str(exc))
+
+    def remove_previews(self):
+        """Nur die eigenen Vorschaudateien (32 Hex-Zeichen) löschen; sie enthalten das ganze Dokument."""
+        for path in (self.root / "document-previews").glob("*.pdf"):
+            if len(path.stem) == 32 and all(char in "0123456789abcdef" for char in path.stem):
+                try:
+                    path.unlink()
+                except OSError:
+                    pass
 
     def export(self):
         path, selected_filter = QFileDialog.getSaveFileName(self, tr("Dokument exportieren"), "Anleitung.pdf",
@@ -205,14 +239,12 @@ class DocumentDesigner(QDialog):
         if not path:
             return
         try:
-            extension = Path(path).suffix.lower()
-            if not extension:
-                import re
-                extension = re.search(r"\*([.a-z]+)", selected_filter).group(1)
-                path += extension
-            exporters = {".pdf": export_pdf, ".docx": export_docx, ".html": export_html,
-                ".png": export_image_document, ".jpg": export_image_document, ".gif": export_image_document}
-            exporters[extension](self.ordered_entries(), path, options=self.options())
+            from .batch import with_suffix_from
+            exporters = {".pdf": export_pdf, ".docx": export_docx, ".html": export_html, ".png": export_image_document,
+                ".jpg": export_image_document, ".jpeg": export_image_document, ".gif": export_image_document}
+            path = with_suffix_from(path, selected_filter, exporters)
+            exporters[Path(path).suffix.lower()](self.ordered_entries(), path, options=self.options())
+            self.exported = self.content()
             self.status.setText(tr("Gespeichert: {path}", path=path))
         except Exception as exc:
             QMessageBox.warning(self, tr("Export fehlgeschlagen"), str(exc))

@@ -92,12 +92,12 @@ class Annotation(QGraphicsItem):
     def __init__(self, data, view):
         super().__init__()
         self.data, self.view = dict(data), view
+        self.resize_before = None               # vor setPos: itemChange fragt es ab
         self.setFlags(QGraphicsItem.GraphicsItemFlag.ItemIsSelectable |
                       QGraphicsItem.GraphicsItemFlag.ItemIsMovable |
                       QGraphicsItem.GraphicsItemFlag.ItemSendsGeometryChanges)
         self.setPos(*data.get("pos", [0, 0]))
         self.original_pos = self.pos()
-        self.resize_before = None
         self.resize_handle = None
         self.tail_before = None
         self.setTransformOriginPoint(self.body_rect().center())
@@ -150,6 +150,7 @@ class Annotation(QGraphicsItem):
             self.prepareGeometryChange()        # Quellrahmen bleibt stehen, die Item-Grenzen wandern mit
         # Magnet: only while the user drags this item with the mouse, never for undo/redo or code moves.
         if (change == QGraphicsItem.GraphicsItemChange.ItemPositionChange and getattr(self.view, "magnet", False)
+                and self.resize_before is None
                 and self.scene() is not None and self.scene().mouseGrabberItem() is self):
             return self.view.snap_position(self, value)
         return super().itemChange(change, value)
@@ -469,8 +470,13 @@ class Annotation(QGraphicsItem):
             event.accept()
             return
         if self.resize_before is not None:
-            before, self.resize_before = self.resize_before, None
-            self.view.undo.push(DataCommand(self, before, self.serialize()))
+            # Der Drehpunkt wandert in die neue Mitte; die Lage gleicht das aus, sonst spränge die Markierung.
+            corner = self.body_rect().topLeft()
+            place = self.mapToScene(corner)
+            self.setTransformOriginPoint(self.body_rect().center())
+            self.setPos(self.pos() + place - self.mapToScene(corner))
+            self.view.undo.push(DataCommand(self, self.resize_before, self.serialize()))
+            self.resize_before = None            # erst jetzt: Der Magnet soll die Korrektur nicht einrasten lassen
             event.accept()
             return
         super().mouseReleaseEvent(event)

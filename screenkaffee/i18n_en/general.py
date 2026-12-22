@@ -202,6 +202,9 @@ TEXTS = {
     'Vorlage konnte nicht geladen werden': 'Could not load template',
     'Dokumentvorschau': 'Document preview',
     'Vorschau fehlgeschlagen': 'Preview failed',
+    'Dokument schließen?': 'Close document?',
+    'Titel, Beschreibungen oder Reihenfolge wurden geändert und noch nicht exportiert. Beim Schließen gehen sie verloren.\n\nTrotzdem schließen?':
+        'Titles, descriptions or the order were changed and not exported yet. They are lost when you close.\n\nClose anyway?',
     'Dokument exportieren': 'Export document',
     'Gespeichert: {path}': 'Saved: {path}',
     'Export fehlgeschlagen': 'Export failed',

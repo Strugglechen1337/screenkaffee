@@ -232,7 +232,13 @@ def test_startup_shows_notes_and_respects_update_mode(qt_app, tmp_path, monkeypa
     assert shown == [{"tag": "v0.7.0", "notes": "- Neu"}] and checks == []
     window.settings["update_mode"] = "auto"
     window.startup_update()
-    assert checks == [{"auto": True, "quiet": True}]
+    assert checks == [{"auto": True, "quiet": True, "background": True}]       # Fenster versteckt: Start im Infobereich
+    window.show()
+    window.startup_update()
+    window.settings["update_mode"] = "ask"
+    window.hide()
+    window.startup_update()
+    assert [check["background"] for check in checks[1:]] == [False, False]
 
 
 def test_update_check_messages(qt_app, tmp_path, monkeypatch):

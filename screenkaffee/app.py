@@ -1853,13 +1853,11 @@ class MainWindow(QMainWindow):
             from .batch import safe_name
             suggested = safe_name(self.workspace.get(ids[0])["title"])
             path, selected = QFileDialog.getSaveFileName(self, tr("Bild exportieren"), suggested + default_suffix, ";;".join(ordered))
-            if path and not Path(path).suffix:
-                import re
-                path += re.search(r"\*([.a-z]+)", selected).group(1)
             if not path:
                 return
+            from .batch import IMAGE_EXTENSIONS, export_any, with_suffix_from
+            path = with_suffix_from(path, selected, IMAGE_EXTENSIONS + (".pdf", ".docx"))
             try:
-                from .batch import export_any
                 export_any(self.rendered(ids[0]), self.workspace.get(ids[0])["title"], path)
                 self.statusBar().showMessage(tr("Exportiert: {path}", path=path))
             except Exception as exc:
@@ -3215,14 +3213,19 @@ class MainWindow(QMainWindow):
             self.update_checked_at = time.time()              # gescheitert: nicht sofort wieder laden und neu starten
         elif mode in ("ask", "auto") and "update" not in self.policy["disabled"]:
             from shiboken6 import isValid
-            QTimer.singleShot(3000, lambda: self.check_updates(auto=mode == "auto", quiet=True) if isValid(self) else None)
+            # Autostart im Infobereich: auch dann ohne Fenster laden und wieder dort starten.
+            QTimer.singleShot(3000, lambda: self.check_updates(auto=mode == "auto", quiet=True,
+                              background=mode == "auto" and not self.isVisible()) if isValid(self) else None)
 
     def in_use(self):
-        """Arbeitet gerade jemand mit screenkaffee? Angeheftete Bilder und offene Dialoge gingen beim Neustart verloren."""
+        """Arbeitet gerade jemand mit screenkaffee? Angeheftete Bilder und offene Dialoge gingen beim Neustart verloren.
+
+        Ein liegengebliebenes „Neu in …“ oder Update-Fenster zählt nicht, es würde sonst das nächste Update aufhalten."""
+        ignored = (self, getattr(self, "whats_new", None), getattr(self, "update_window", None))
         return bool(self.capture_pending or self.recording_busy or self.editors or self.recorder.active
                     or self.timelapse is not None or self.step_session is not None or self.live_draw is not None
                     or QApplication.activeWindow() is not None
-                    or any(widget is not self and widget.isVisible() for widget in QApplication.topLevelWidgets()))
+                    or any(widget not in ignored and widget.isVisible() for widget in QApplication.topLevelWidgets()))
 
     def daily_update(self):
         """Stündlich: Ist die letzte Suche einen Tag her, im Hintergrund suchen. Nach einem Fehler also schon in einer Stunde."""
@@ -3289,6 +3292,13 @@ class MainWindow(QMainWindow):
 
     def check_updates(self, manual=False, auto=False, quiet=False, background=False):
         if manual and self.blocked("update"):
+            return
+        if manual and self.pending_update and self.update_background:      # geladen, wartet nur auf den Leerlauf
+            answer = QMessageBox.question(self, tr("Updates"), tr("Update {tag} ist geladen. Jetzt installieren? screenkaffee startet "
+                                          "dafür einmal neu.", tag=self.pending_update[2]))
+            if answer == QMessageBox.StandardButton.Yes:
+                self.update_background = False
+                self.restart_for_update()
             return
         if self.update_busy or self.pending_update:
             self.statusBar().showMessage(tr("Ein Update wird bereits geladen oder wartet auf den Neustart."), 8000)

@@ -82,6 +82,31 @@ def test_pinned_image_counts_as_in_use(window):
     assert not window.in_use()
 
 
+def test_left_open_whats_new_dialog_does_not_hold_up_updates(window, monkeypatch):
+    dialog = window.show_update_result({"tag": "v1.0.0", "notes": "- Neu"})
+    monkeypatch.setattr(app_module.QApplication, "activeWindow", lambda: None)      # der Nutzer arbeitet woanders
+    assert dialog.isVisible() and not window.in_use()
+    other = app_module.QDialog(window)
+    other.show()
+    assert window.in_use()                           # andere offene Dialoge zählen weiterhin
+    other.close()
+    dialog.close()
+
+
+def test_manual_search_offers_the_waiting_background_update(window, monkeypatch, tmp_path):
+    window.pending_update = (tmp_path / "neu", "windows-x64", "v99.0.0")
+    window.update_background = True
+    monkeypatch.setattr(window, "in_use", lambda: True)
+    answers = [app_module.QMessageBox.StandardButton.No, app_module.QMessageBox.StandardButton.Yes]
+    monkeypatch.setattr(app_module.QMessageBox, "question", lambda *args: answers.pop(0))
+    quits = []
+    monkeypatch.setattr(window, "quit_app", lambda: quits.append(True))
+    window.check_updates(manual=True)
+    assert not quits and window.update_background
+    window.check_updates(manual=True)
+    assert quits == [True] and not answers
+
+
 def test_ask_mode_only_notifies_once_per_version(window, monkeypatch):
     monkeypatch.setattr(app_module.QMessageBox, "exec", lambda self: pytest.fail("darf kein Fenster öffnen"))
     monkeypatch.setattr(window, "download_update", lambda *args: pytest.fail("darf nichts laden"))

@@ -564,6 +564,8 @@ TEXTS = {
     "screenkaffee {tag} ist verfügbar. Zum Installieren „Mehr → Nach Updates suchen …“ wählen.":
         "screenkaffee {tag} is available. To install it, choose “More → Check for updates…”.",
     "screenkaffee wurde auf Version {version} aktualisiert.": "screenkaffee was updated to version {version}.",
+    "Update {tag} ist geladen. Jetzt installieren? screenkaffee startet dafür einmal neu.":
+        "Update {tag} is downloaded. Install it now? screenkaffee restarts once for this.",
     "Update {tag} wird installiert, screenkaffee startet gleich neu …": "Installing update {tag}, screenkaffee will restart shortly…",
     "Es ist keine vorige Version vorhanden. screenkaffee bewahrt sie beim nächsten Update auf.":
         "There is no previous version. screenkaffee keeps it at the next update.",

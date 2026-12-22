@@ -586,11 +586,14 @@ class VideoEditor(QMainWindow):
         self.submit(lambda: extract_frame(self.path, seconds), "frame")
 
     def export_video(self):
-        path, _ = QFileDialog.getSaveFileName(self, tr("Video exportieren"), self.suggested_path("-bearbeitet.mp4"),
+        path, selected = QFileDialog.getSaveFileName(self, tr("Video exportieren"), self.suggested_path("-bearbeitet.mp4"),
             "MP4 (*.mp4);;MKV (AV1) (*.mkv);;WebM (*.webm);;MOV (*.mov);;AVI (*.avi);;WMV (*.wmv);;OGV (*.ogv);;"
             + tr("GIF (*.gif);;Animiertes PNG (*.apng);;Animiertes WebP (*.webp);;HTML5-Webseite (*.html)"))
         if not path:
             return
+        from .batch import with_suffix_from
+        from .media import OUTPUT_FORMATS
+        path = with_suffix_from(path, selected, (*OUTPUT_FORMATS, ".html"))
         options = {"start": self.start.value(), "end": self.end.value(), "speed": self.speed.value(),
             "mute": self.mute.isChecked(), "volume": self.volume.value(), "width": self.output_width(),
             "crop": self.crop_values() if self.crop_enabled.isChecked() else None,

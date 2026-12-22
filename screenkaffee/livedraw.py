@@ -50,6 +50,7 @@ class DrawState:
 
     def __init__(self, hold=3.0, fade=1.0, tool="arrow", color="#e5332a", width=5):
         self.hold, self.fade, self.tool, self.color, self.width = hold, fade, tool, color, width
+        self.fading_hold = hold if hold > 0 else 3.0        # H schaltet zwischen „bleibt stehen“ und dieser Haltezeit um
 
 
 class LiveDrawWindow(QWidget):
@@ -105,6 +106,11 @@ class LiveDrawWindow(QWidget):
     def keyPressEvent(self, event):
         self.session.key(event)
 
+    def closeEvent(self, event):
+        super().closeEvent(event)
+        if self in getattr(self.session, "windows", ()):     # z. B. Alt+F4: das ganze Zeichnen beenden
+            self.session.stop()
+
     def undo(self):
         if self.strokes:
             self.strokes.pop()
@@ -132,6 +138,8 @@ class LiveDrawWindow(QWidget):
                 path = QPainterPath(QPointF(*stroke.points[0]))
                 for point in stroke.points[1:]:
                     path.lineTo(QPointF(*point))
+                if len(stroke.points) == 1:                  # nur geklickt: ein Punkt
+                    painter.drawPoint(QPointF(x1, y1))
                 painter.drawPath(path)
             elif stroke.tool == "arrow":
                 painter.drawLine(QPointF(x1, y1), QPointF(x2, y2))
@@ -188,7 +196,7 @@ class LiveDrawSession:
             for window in self.windows:
                 window.clear()
         elif text == "h":
-            self.state.hold = 0.0 if self.state.hold > 0 else 3.0
+            self.state.hold = 0.0 if self.state.hold > 0 else self.state.fading_hold
             self.show_hint()
         elif text in COLORS:
             self.state.color = COLORS[text]
@@ -197,11 +205,11 @@ class LiveDrawSession:
             self.show_hint()
 
     def stop(self):
-        for window in self.windows:
+        windows, self.windows = self.windows, []
+        for window in windows:
             window.timer.stop()
             window.close()
             window.deleteLater()
-        self.windows = []
         if self.on_end:
             self.on_end()
 
