@@ -4,7 +4,7 @@
 
 Portable screenshot and video app for Windows and Linux.
 Goal: Windows and Omarchy/Hyprland, regular PNGs with correct SDR colors
-on HDR desktops. The interface is available in English and German. Version **1.3.3**.
+on HDR desktops. The interface is available in English and German. Version **1.3.4**.
 
 **Some features have not yet been tested on real hardware.** The exact status is listed in [FEATURES.md](FEATURES.md) (German).
 
@@ -115,8 +115,9 @@ matching package (Windows x64, Windows ARM64 or Linux x86_64), verifies its SHA2
 and replaces the program files. `data/` is never touched. screenkaffee then restarts and shows
 once what's new. The previous version is kept in `_previous/` (can be turned off, about 0.7 GB) and
 can be brought back via "Restore previous version…"; automatic updates are turned off in that case.
-Under Settings → Updates you can choose: off (default), check at startup and ask, or install
-automatically at startup. If an Editor, a capture or a video is running, the update is installed on exit.
+Under Settings → Updates you can choose: off (default), check at startup and once a day and ask, or install
+automatically at startup and once a day. The daily check opens no windows: it notifies you in the tray and only
+installs while screenkaffee is not in use. If an Editor, a capture or a video is running, the update is installed on exit.
 The updater needs no account and no token; it only reads the public releases. Versions before 0.7.0
 have no updater and must be replaced by hand once.
 

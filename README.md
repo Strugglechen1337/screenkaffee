@@ -4,7 +4,7 @@
 
 Portable Screenshot- und Video-App für Windows und Linux.
 Ziel: Windows und Omarchy/Hyprland, normale PNGs mit korrekter SDR-Farbwiedergabe
-auf HDR-Desktops. Oberfläche auf Deutsch und Englisch. Version **1.3.3**.
+auf HDR-Desktops. Oberfläche auf Deutsch und Englisch. Version **1.3.4**.
 
 *Portable screenshot and video app for Windows and Linux – interface in English and German. **[Read this in English](README.en.md).***
 
@@ -113,8 +113,9 @@ und tauscht die Programmdateien aus. `data/` bleibt dabei unberührt. Danach sta
 screenkaffee neu und zeigt einmal, was neu ist. Die vorige Version wird in `_previous/`
 aufbewahrt (abschaltbar, ca. 0,7 GB) und lässt sich über „Mehr → Vorige Version
 wiederherstellen …“ zurückholen; automatische Updates werden dabei ausgeschaltet. Unter Einstellungen → Updates lässt sich wählen:
-aus (Standard), beim Start prüfen und nachfragen, oder beim Start automatisch
-installieren. Läuft gerade ein Editor, eine Aufnahme oder ein Video, wird das Update
+aus (Standard), beim Start und einmal täglich prüfen und nachfragen, oder beim Start und einmal täglich
+automatisch installieren. Die tägliche Suche öffnet keine Fenster: Sie meldet sich im Infobereich und installiert
+nur, wenn screenkaffee gerade nicht benutzt wird. Läuft beim Update ein Editor, eine Aufnahme oder ein Video, wird es
 beim Beenden installiert. Der Updater braucht kein Konto und kein Token; er liest nur die
 öffentlichen Releases. Versionen vor 0.7.0 haben noch keinen Updater und müssen einmal von
 Hand ersetzt werden.

@@ -560,6 +560,10 @@ TEXTS = {
         "Downloaded and verified. screenkaffee will restart shortly and install the update…",
     "Update {tag} ist bereit und wird beim Beenden von screenkaffee installiert.": "Update {tag} is ready and will be installed when you quit screenkaffee.",
     " Gerade ist noch ein Editor, eine Aufnahme oder ein Video offen.": " An editor, capture or video is still open.",
+    "Update {tag} ist bereit und wird installiert, sobald screenkaffee nicht benutzt wird.": "Update {tag} is ready and will be installed once screenkaffee is not in use.",
+    "screenkaffee {tag} ist verfügbar. Zum Installieren „Mehr → Nach Updates suchen …“ wählen.":
+        "screenkaffee {tag} is available. To install it, choose “More → Check for updates…”.",
+    "screenkaffee wurde auf Version {version} aktualisiert.": "screenkaffee was updated to version {version}.",
     "Update {tag} wird installiert, screenkaffee startet gleich neu …": "Installing update {tag}, screenkaffee will restart shortly…",
     "Es ist keine vorige Version vorhanden. screenkaffee bewahrt sie beim nächsten Update auf.":
         "There is no previous version. screenkaffee keeps it at the next update.",

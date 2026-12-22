@@ -32,8 +32,8 @@ PREVIOUS = "_previous"              # vorige Version zum Wiederherstellen (eine 
 PREVIOUS_INFO = "_previous.json"
 KEEP = {"data", STAGING, PREVIOUS, PREVIOUS_INFO}     # wird beim Austausch nie angefasst
 MODES = [("off", N_("Aus – nur über „Mehr → Nach Updates suchen …“")),
-         ("ask", N_("Beim Start prüfen und nachfragen")),
-         ("auto", N_("Beim Start automatisch herunterladen und installieren"))]   # Anzeige: tr(label)
+         ("ask", N_("Beim Start und täglich prüfen und nachfragen")),
+         ("auto", N_("Beim Start und täglich automatisch herunterladen und installieren"))]   # Anzeige: tr(label)
 
 
 class UpdateError(RuntimeError):
@@ -334,8 +334,23 @@ def apply(package, root, pid=None, wait=wait_for_exit):
     (root / STAGING / "done.json").write_text(json.dumps(info, ensure_ascii=False), encoding="utf-8")
 
 
+def start_minimized_after(root):
+    """Vor dem Helferstart: Das Update kam im Hintergrund, die neue Version soll wieder im Infobereich starten."""
+    path = Path(root) / STAGING / "release.json"
+    try:
+        info = json.loads(path.read_text(encoding="utf-8"))
+        path.write_text(json.dumps({**info, "minimized": True}, ensure_ascii=False), encoding="utf-8")
+    except (ValueError, OSError, TypeError):
+        pass                             # dann startet sie mit Fenster
+
+
 def relaunch(root, variant, data_dir=None):
     command = [str(Path(root) / LAUNCHERS[variant])]
+    try:
+        if json.loads((Path(root) / STAGING / "release.json").read_text(encoding="utf-8")).get("minimized"):
+            command.append("--minimized")
+    except (ValueError, OSError, AttributeError):
+        pass
     if data_dir:
         command += ["--data-dir", str(data_dir)]
     subprocess.Popen(command, cwd=str(root), env=clean_environment(), close_fds=True, **_detached())

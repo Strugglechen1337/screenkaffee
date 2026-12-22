@@ -3,6 +3,7 @@ import json
 import os
 from pathlib import Path
 import sys
+import time
 import traceback
 import threading
 import numpy as np
@@ -42,6 +43,7 @@ def screen_key(screen):
 
 
 LOG = logging.getLogger(__name__)
+UPDATE_INTERVAL = 24 * 3600          # Sekunden zwischen zwei Update-Suchen einer durchlaufenden App
 
 # Einstellungen, die erst durch Benutzung entstehen, mit einem Beispielwert für die Typprüfung beim Import.
 OPTIONAL_SETTINGS = {"language": "auto", "update_mode": "off", "update_keep_previous": True, "live_draw_hold": 3.0,
@@ -451,6 +453,12 @@ class MainWindow(QMainWindow):
         self.refresh()
         self.pending_update = None
         self.update_busy = False
+        self.update_background = False       # tägliche Suche: keine Fenster, Neustart nur im Leerlauf
+        self.update_announced = ""           # schon gemeldete Version, nicht jeden Tag erneut melden
+        self.update_checked_at = 0.0         # letzte erfolgreiche Suche (Uhrzeit, zählt auch im Standby weiter)
+        self.update_timer = QTimer(self)
+        self.update_timer.timeout.connect(self.daily_update)
+        self.update_timer.start(3600 * 1000)
         from shiboken6 import isValid
         QTimer.singleShot(0, lambda: self.startup_update() if isValid(self) else None)
         if self.hotkeys and self.hotkeys.registered:
@@ -3190,7 +3198,9 @@ class MainWindow(QMainWindow):
         interactive = os.environ.get("QT_QPA_PLATFORM") != "offscreen"
 
         def welcome():
-            if finished is not None:
+            if finished is not None and finished.get("minimized") and not finished.get("error") and not self.isVisible():
+                self.tray.showMessage("screenkaffee", tr("screenkaffee wurde auf Version {version} aktualisiert.", version=__version__))
+            elif finished is not None:
                 self.show_update_result(finished)
             elif not self.settings.get("setup_done") and interactive:
                 self.first_run_setup()
@@ -3201,9 +3211,30 @@ class MainWindow(QMainWindow):
         else:
             welcome()
         mode = self.settings.get("update_mode", "off")
-        if mode in ("ask", "auto") and "update" not in self.policy["disabled"]:
+        if finished is not None and finished.get("error"):
+            self.update_checked_at = time.time()              # gescheitert: nicht sofort wieder laden und neu starten
+        elif mode in ("ask", "auto") and "update" not in self.policy["disabled"]:
             from shiboken6 import isValid
             QTimer.singleShot(3000, lambda: self.check_updates(auto=mode == "auto", quiet=True) if isValid(self) else None)
+
+    def in_use(self):
+        """Arbeitet gerade jemand mit screenkaffee? Angeheftete Bilder und offene Dialoge gingen beim Neustart verloren."""
+        return bool(self.capture_pending or self.recording_busy or self.editors or self.recorder.active
+                    or self.timelapse is not None or self.step_session is not None or self.live_draw is not None
+                    or QApplication.activeWindow() is not None
+                    or any(widget is not self and widget.isVisible() for widget in QApplication.topLevelWidgets()))
+
+    def daily_update(self):
+        """Stündlich: Ist die letzte Suche einen Tag her, im Hintergrund suchen. Nach einem Fehler also schon in einer Stunde."""
+        mode = self.settings.get("update_mode", "off")
+        if mode not in ("ask", "auto") or "update" in self.policy["disabled"] or self.update_busy or self.tasks:
+            return
+        if self.pending_update:
+            if self.update_background:
+                self.restart_for_update()
+            return
+        if abs(time.time() - self.update_checked_at) >= UPDATE_INTERVAL and not self.in_use():
+            self.check_updates(auto=mode == "auto", quiet=True, background=True)
 
     # --- Tour ----------------------------------------------------------------------------------------
     def schedule_tour(self):
@@ -3256,7 +3287,7 @@ class MainWindow(QMainWindow):
         dialog.show()
         return dialog
 
-    def check_updates(self, manual=False, auto=False, quiet=False):
+    def check_updates(self, manual=False, auto=False, quiet=False, background=False):
         if manual and self.blocked("update"):
             return
         if self.update_busy or self.pending_update:
@@ -3272,6 +3303,7 @@ class MainWindow(QMainWindow):
                     LOG.warning("Update-Suche fehlgeschlagen", exc_info=True)
                 return exc
         self.update_busy = True
+        self.update_background = background
         self.task(operation, lambda result: self.update_checked(result, auto, quiet), tr("Suche nach Updates …"))
 
     def update_checked(self, result, auto=False, quiet=False):
@@ -3283,6 +3315,7 @@ class MainWindow(QMainWindow):
             else:
                 QMessageBox.warning(self, tr("Updates"), str(result))
             return
+        self.update_checked_at = time.time()
         if result.version <= updater.current_version():
             self.show_version()
             self.statusBar().showMessage(tr("screenkaffee {version} ist aktuell.", version=__version__), 8000)
@@ -3296,6 +3329,12 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage(text, 15000)
             if not quiet:
                 QMessageBox.information(self, tr("Updates"), f"{text}\n\n{result.url}")
+            return
+        if self.update_background and not auto:
+            if result.tag != self.update_announced:
+                self.update_announced = result.tag
+                self.tray.showMessage("screenkaffee", tr("screenkaffee {tag} ist verfügbar. Zum Installieren "
+                                      "„Mehr → Nach Updates suchen …“ wählen.", tag=result.tag))
             return
         if not auto:
             size = result.assets.get(updater.ASSETS[variant], {}).get("size", 0)
@@ -3396,7 +3435,7 @@ class MainWindow(QMainWindow):
             self.version_button.setText(tr("Version {version}", version=__version__))
             self.version_button.setToolTip(tr("Installierte Version – klicken, um nach Updates zu suchen"))
 
-    def download_window(self, title, heading, parent=None):
+    def download_window(self, title, heading, parent=None, show=True):
         """Fortschrittsfenster + Zustand für einen Download in zwei Schritten (laden/prüfen, entpacken)."""
         from .progress import Progress, ProgressWindow
         progress = Progress([("download", 0.85, N_("Herunterladen und prüfen")), ("extract", 0.15, N_("Entpacken"))])
@@ -3405,13 +3444,15 @@ class MainWindow(QMainWindow):
         timer.timeout.connect(lambda: self.statusBar().showMessage(window.status_line())
                               if window.isHidden() and window.finished_text is None else None)
         timer.start(1000)
-        window.show()
+        if show:
+            window.show()
         return progress, window
 
     def download_update(self, release, variant, auto=False):
         from . import updater
         from .progress import Cancelled
-        progress, window = self.download_window(tr("Update"), tr("screenkaffee {version} wird geladen", version=release.tag.lstrip("v")))
+        progress, window = self.download_window(tr("Update"), tr("screenkaffee {version} wird geladen", version=release.tag.lstrip("v")),
+                                                show=not self.update_background)
         self.update_window = window
         def operation():
             try:
@@ -3437,6 +3478,7 @@ class MainWindow(QMainWindow):
             if window is not None:
                 window.finish(tr("Das Update konnte nicht geladen werden."), success=False)
             if auto:
+                LOG.warning("Automatisches Update fehlgeschlagen: %s", result)
                 self.statusBar().showMessage(tr("Update fehlgeschlagen: {error}", error=result), 15000)
             else:
                 QMessageBox.warning(self, tr("Updates"), tr("Das Update konnte nicht vorbereitet werden:\n{error}", error=result))
@@ -3444,7 +3486,8 @@ class MainWindow(QMainWindow):
         self.pending_update = (result, variant, release.tag)
         if window is not None:
             window.finish(tr("Fertig geladen und geprüft. screenkaffee startet gleich neu und installiert das Update …"))
-            window.show()
+            if not self.update_background:
+                window.show()
         QTimer.singleShot(500, self.restart_for_update)
 
     def restart_for_update(self, attempts=20):
@@ -3452,6 +3495,10 @@ class MainWindow(QMainWindow):
         if not self.pending_update:
             return
         tag = self.pending_update[2]
+        if self.update_background and self.in_use():          # daily_update versucht es stündlich wieder
+            self.statusBar().showMessage(tr("Update {tag} ist bereit und wird installiert, sobald screenkaffee nicht benutzt wird.",
+                                            tag=tag), 30000)
+            return
         busy = (self.capture_pending or self.editors or self.recorder.active or self.timelapse is not None
                 or self.step_session is not None)
         if self.tasks and attempts and not busy:
@@ -3492,6 +3539,7 @@ class MainWindow(QMainWindow):
         self.settings["update_mode"] = "off"
         self.save_settings()
         self.pending_update = (package, updater.installed_variant(), "v" + info["version"])
+        self.update_background = False       # vom Nutzer ausgelöst: sofort neu starten
         self.restart_for_update()
 
     def capture_command(self):
@@ -3626,6 +3674,8 @@ class MainWindow(QMainWindow):
         data = os.environ.get("SCREENKAFFEE_DATA")
         custom = data if data and Path(data).resolve() != (root / "data").resolve() else None
         try:
+            if self.update_background and not self.isVisible():
+                updater.start_minimized_after(root)
             updater.launch_helper(updater.helper_command(package, variant, root, os.getpid(), custom))
         except OSError:
             logging.warning("Update-Helfer konnte nicht gestartet werden", exc_info=True)
